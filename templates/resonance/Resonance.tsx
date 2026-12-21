@@ -24,6 +24,20 @@ import * as React from "react"
  *   rise in a wake proportional to the drag velocity and spring back.
  *
  * Prism twists:
+ * - Hero centrepiece: a large glass lens rides the strands (slow drift, beat
+ *   pulse), spring-follows the pointer over the hero, drags on touch and moves
+ *   with the arrow keys (role="slider"). It magnifies the headline (3 channel-
+ *   filtered copies, screen-blended) and the strands (the same WebGL frame
+ *   re-rendered zoomed per channel, copied into each channel layer) with RGB
+ *   dispersion, a rotating spectral caustic rim and a hidden micro layer of
+ *   frequency / bar annotations and a fine waveform grid.
+ * - The headline has RGB-offset copies behind it that split with pointer speed
+ *   and the beat, then settle crisp.
+ * - Prism light motif: strands enter a glass prism and fan out into a spectrum
+ *   of stems (features ornament, logo mark, CTA burst).
+ * - Every card plate gets a pointer-tracked specular and a spectral conic rim on
+ *   hover; sections reveal with a brief chromatic split (IntersectionObserver;
+ *   disabled under prefers-reduced-motion).
  * - The Master fader is a Wake Slider whose thumb is a glass lens: it
  *   magnifies the bars with RGB dispersion and reveals a hidden micro dB scale.
  * - The genre preset control is a radiogroup with a capsule lens gliding
@@ -180,6 +194,7 @@ void main() { gl_Position = vec4(aPos, 0.0, 1.0); }`
 const FRAG = `#version 300 es
 precision highp float;
 uniform vec2 uRes;
+uniform vec3 uView;
 uniform float uTime;
 uniform float uLevel;
 uniform float uPulse;
@@ -203,7 +218,9 @@ vec3 pal(float k) {
 }
 
 void main() {
-  vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / uRes.y;
+  // uView maps this canvas onto a (possibly larger) virtual canvas: lens views zoom in.
+  vec2 fc = uView.xy + gl_FragCoord.xy * uView.z;
+  vec2 p = (fc - 0.5 * uRes) / uRes.y;
   float hw = 0.5 * uRes.x / uRes.y;
   float xn = p.x / hw;
   float env = pow(max(cos(clamp(xn * 0.98, -1.0, 1.0) * 1.5707963), 0.0), 0.85);
@@ -236,6 +253,107 @@ void main() {
   outColor = vec4(col, a);
 }`
 
+/** Everything the strands shader needs for one frame (shared by the hero and its lens views). */
+type StrandsFrame = {
+  time: number
+  level: number
+  pulse: number
+  glow: number
+  gain: number
+  count: number
+  span: number
+  offset: number
+  mouse: number[]
+  colors: number[][]
+}
+
+type StrandsRenderer = {
+  /**
+   * Draw `f` as seen on a virtual canvas of `res` px; `view` = [offsetX, offsetY, scale] (GL px).
+   * `pass` 0/1/2 writes only the R/G/B channel (pass 0 clears) — used for lens dispersion.
+   */
+  render: (f: StrandsFrame, res: [number, number], view?: [number, number, number], pass?: number) => void
+  destroy: () => void
+}
+
+function createStrandsRenderer(canvas: HTMLCanvasElement): StrandsRenderer | null {
+  let gl: WebGL2RenderingContext | null = null
+  try {
+    gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false })
+  } catch {
+    gl = null
+  }
+  if (!gl) return null
+  const g = gl
+  const compile = (type: number, src: string) => {
+    const sh = g.createShader(type)!
+    g.shaderSource(sh, src)
+    g.compileShader(sh)
+    return g.getShaderParameter(sh, g.COMPILE_STATUS) ? sh : null
+  }
+  const vs = compile(g.VERTEX_SHADER, VERT)
+  const fs = compile(g.FRAGMENT_SHADER, FRAG)
+  const prog = g.createProgram()
+  if (!vs || !fs || !prog) return null
+  g.attachShader(prog, vs)
+  g.attachShader(prog, fs)
+  g.linkProgram(prog)
+  if (!g.getProgramParameter(prog, g.LINK_STATUS)) return null
+  const vao = g.createVertexArray()
+  const buf = g.createBuffer()
+  g.bindVertexArray(vao)
+  g.bindBuffer(g.ARRAY_BUFFER, buf)
+  g.bufferData(g.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), g.STATIC_DRAW)
+  const loc = g.getAttribLocation(prog, "aPos")
+  g.enableVertexAttribArray(loc)
+  g.vertexAttribPointer(loc, 2, g.FLOAT, false, 0, 0)
+  const u = (n: string) => g.getUniformLocation(prog, n)
+  const U = {
+    res: u("uRes"), view: u("uView"), time: u("uTime"), level: u("uLevel"), pulse: u("uPulse"), glow: u("uGlow"),
+    gain: u("uGain"), count: u("uCount"), span: u("uSpan"), offset: u("uOffset"), mouse: u("uMouse"),
+    c: [u("uC0"), u("uC1"), u("uC2"), u("uC3")],
+  }
+  return {
+    render(f, res, view = [0, 0, 1], pass) {
+      g.viewport(0, 0, canvas.width, canvas.height)
+      if (!pass) {
+        g.colorMask(true, true, true, true)
+        g.clearColor(0, 0, 0, 0)
+        g.clear(g.COLOR_BUFFER_BIT)
+      }
+      if (pass !== undefined) {
+        // Each pass adds one colour channel; alpha keeps the max coverage.
+        g.enable(g.BLEND)
+        g.blendEquationSeparate(g.FUNC_ADD, g.MAX)
+        g.blendFuncSeparate(g.ONE, g.ONE, g.ONE, g.ONE)
+        g.colorMask(pass === 0, pass === 1, pass === 2, true)
+      } else g.disable(g.BLEND)
+      g.useProgram(prog)
+      g.bindVertexArray(vao)
+      g.uniform2f(U.res, res[0], res[1])
+      g.uniform3f(U.view, view[0], view[1], view[2])
+      g.uniform1f(U.time, f.time)
+      g.uniform1f(U.level, f.level)
+      g.uniform1f(U.pulse, f.pulse)
+      g.uniform1f(U.glow, f.glow)
+      g.uniform1f(U.gain, f.gain)
+      g.uniform1f(U.count, f.count)
+      g.uniform1f(U.span, f.span)
+      g.uniform1f(U.offset, f.offset)
+      g.uniform3f(U.mouse, f.mouse[0], f.mouse[1], f.mouse[2])
+      f.colors.forEach((c, i) => g.uniform3f(U.c[i], c[0], c[1], c[2]))
+      g.drawArrays(g.TRIANGLES, 0, 3)
+    },
+    destroy() {
+      g.deleteBuffer(buf)
+      g.deleteVertexArray(vao)
+      g.deleteProgram(prog)
+      g.deleteShader(vs)
+      g.deleteShader(fs)
+    },
+  }
+}
+
 type StrandsProps = {
   palette: readonly string[]
   energy: number
@@ -247,6 +365,24 @@ type StrandsProps = {
   span?: number
   offset?: number
   className?: string
+  /** Render scale on top of the (capped) device pixel ratio. */
+  resolution?: number
+  /**
+   * External drive: the owner calls `frame()` from its own rAF and can re-render
+   * the same frame elsewhere (the hero lens). No internal loop.
+   */
+  driver?: React.MutableRefObject<StrandsDriver | null>
+  /** Driven mode only: props changed / canvas resized while the owner may be idle. */
+  onInvalidate?: () => void
+}
+
+type StrandsDriver = {
+  /** Advance + draw; returns the frame so it can be re-rendered through a lens. */
+  frame: (dt: number, snap: boolean) => StrandsFrame
+  /** Backing size of the main canvas in GL px. */
+  res: () => [number, number]
+  /** Bend the strands towards a point given in canvas CSS pixels. */
+  attract: (x: number, y: number, strength: number) => void
 }
 
 function Strands(props: StrandsProps) {
@@ -259,42 +395,8 @@ function Strands(props: StrandsProps) {
   React.useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
-    let gl: WebGL2RenderingContext | null = null
-    try {
-      gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false })
-    } catch {
-      gl = null
-    }
-    if (!gl) return setFailed(true)
-    const g = gl
-    const compile = (type: number, src: string) => {
-      const sh = g.createShader(type)!
-      g.shaderSource(sh, src)
-      g.compileShader(sh)
-      return g.getShaderParameter(sh, g.COMPILE_STATUS) ? sh : null
-    }
-    const vs = compile(g.VERTEX_SHADER, VERT)
-    const fs = compile(g.FRAGMENT_SHADER, FRAG)
-    const prog = g.createProgram()
-    if (!vs || !fs || !prog) return setFailed(true)
-    g.attachShader(prog, vs)
-    g.attachShader(prog, fs)
-    g.linkProgram(prog)
-    if (!g.getProgramParameter(prog, g.LINK_STATUS)) return setFailed(true)
-    const vao = g.createVertexArray()
-    const buf = g.createBuffer()
-    g.bindVertexArray(vao)
-    g.bindBuffer(g.ARRAY_BUFFER, buf)
-    g.bufferData(g.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), g.STATIC_DRAW)
-    const loc = g.getAttribLocation(prog, "aPos")
-    g.enableVertexAttribArray(loc)
-    g.vertexAttribPointer(loc, 2, g.FLOAT, false, 0, 0)
-    const u = (n: string) => g.getUniformLocation(prog, n)
-    const U = {
-      res: u("uRes"), time: u("uTime"), level: u("uLevel"), pulse: u("uPulse"), glow: u("uGlow"),
-      gain: u("uGain"), count: u("uCount"), span: u("uSpan"), offset: u("uOffset"), mouse: u("uMouse"),
-      c: [u("uC0"), u("uC1"), u("uC2"), u("uC3")],
-    }
+    const renderer = createStrandsRenderer(canvas)
+    if (!renderer) return setFailed(true)
 
     const reduce = reducedMotion()
     const st = {
@@ -303,7 +405,7 @@ function Strands(props: StrandsProps) {
       play: 0,
       glow: live.current.glow / 100,
       gain: live.current.gain,
-      colors: live.current.palette.map(hexToRgb),
+      colors: live.current.palette.map(hexToRgb) as number[][],
       mouse: [0, 0, 0] as number[],
       mt: [0, 0, 0] as number[],
       raf: 0,
@@ -312,7 +414,7 @@ function Strands(props: StrandsProps) {
     }
 
     const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      const dpr = Math.min(window.devicePixelRatio || 1, 2) * (live.current.resolution ?? 1)
       const w = Math.max(1, Math.round(canvas.clientWidth * dpr))
       const h = Math.max(1, Math.round(canvas.clientHeight * dpr))
       if (canvas.width !== w || canvas.height !== h) {
@@ -321,7 +423,7 @@ function Strands(props: StrandsProps) {
       }
     }
 
-    const draw = (dt: number, snap: boolean) => {
+    const draw = (dt: number, snap: boolean): StrandsFrame => {
       const p = live.current
       const k = (rate: number) => (snap ? 1 : 1 - Math.exp(-dt * rate))
       st.play += ((p.playing ? 1 : 0) - st.play) * k(4)
@@ -330,7 +432,7 @@ function Strands(props: StrandsProps) {
       st.glow += (0.35 + (p.glow / 100) * 1.4 - st.glow) * k(3)
       st.gain += (p.gain - st.gain) * k(5)
       const target = p.palette.map(hexToRgb)
-      st.colors = st.colors.map((c, i) => c.map((v, j) => v + (target[i][j] - v) * k(2.5)) as [number, number, number])
+      st.colors = st.colors.map((c, i) => c.map((v, j) => v + (target[i][j] - v) * k(2.5)))
       for (let i = 0; i < 3; i++) st.mouse[i] += (st.mt[i] - st.mouse[i]) * k(5)
       let pulse = 0
       if (st.play > 0.01 && !reduce) {
@@ -340,23 +442,35 @@ function Strands(props: StrandsProps) {
       }
       st.time += dt * (0.45 + 0.4 * (p.bpm / 120)) * (0.6 + 0.9 * st.level + 0.5 * st.play)
       resize()
-      g.viewport(0, 0, canvas.width, canvas.height)
-      g.clearColor(0, 0, 0, 0)
-      g.clear(g.COLOR_BUFFER_BIT)
-      g.useProgram(prog)
-      g.bindVertexArray(vao)
-      g.uniform2f(U.res, canvas.width, canvas.height)
-      g.uniform1f(U.time, st.time)
-      g.uniform1f(U.level, st.level)
-      g.uniform1f(U.pulse, pulse)
-      g.uniform1f(U.glow, st.glow)
-      g.uniform1f(U.gain, st.gain)
-      g.uniform1f(U.count, p.count ?? 7)
-      g.uniform1f(U.span, p.span ?? 1)
-      g.uniform1f(U.offset, p.offset ?? 0)
-      g.uniform3f(U.mouse, st.mouse[0], st.mouse[1], st.mouse[2])
-      st.colors.forEach((c, i) => g.uniform3f(U.c[i], c[0], c[1], c[2]))
-      g.drawArrays(g.TRIANGLES, 0, 3)
+      const f: StrandsFrame = {
+        time: st.time, level: st.level, pulse, glow: st.glow, gain: st.gain, count: p.count ?? 7,
+        span: p.span ?? 1, offset: p.offset ?? 0, mouse: st.mouse, colors: st.colors,
+      }
+      renderer.render(f, [canvas.width, canvas.height])
+      return f
+    }
+
+    const driver = live.current.driver
+    if (driver) {
+      driver.current = {
+        frame: draw,
+        res: () => [canvas.width, canvas.height],
+        attract: (x, y, strength) => {
+          const h = Math.max(canvas.clientHeight, 1)
+          st.mt[0] = (x - canvas.clientWidth / 2) / h
+          st.mt[1] = (h / 2 - y) / h
+          st.mt[2] = strength
+        },
+      }
+      redraw.current = () => live.current.onInvalidate?.()
+      const dro = new ResizeObserver(() => live.current.onInvalidate?.())
+      dro.observe(canvas)
+      return () => {
+        dro.disconnect()
+        driver.current = null
+        redraw.current = null
+        renderer.destroy()
+      }
     }
 
     const tick = (now: number) => {
@@ -412,13 +526,10 @@ function Strands(props: StrandsProps) {
       document.removeEventListener("visibilitychange", onVis)
       window.removeEventListener("pointermove", onMove)
       document.documentElement.removeEventListener("pointerleave", onLeave)
-      g.deleteBuffer(buf)
-      g.deleteVertexArray(vao)
-      g.deleteProgram(prog)
-      g.deleteShader(vs)
-      g.deleteShader(fs)
+      renderer.destroy()
     }
   }, [])
+
 
   const { palette, energy, glow, gain, bpm, playing } = props
   React.useEffect(() => {
@@ -735,6 +846,7 @@ function WakeSlider({
     <div
       ref={rootRef}
       data-dragging={active || undefined}
+      data-plate=""
       className={cn("relative w-full touch-none select-none", PLATE, active ? "cursor-grabbing" : "cursor-grab")}
       style={{ height }}
       onPointerDown={(e) => {
@@ -920,6 +1032,7 @@ function PresetLens({ index, onChange }: { index: number; onChange: (i: number) 
       ref={rootRef}
       role="radiogroup"
       aria-label="Genre preset"
+      data-plate=""
       className="relative w-full select-none rounded-full border border-border bg-card shadow-[0_24px_60px_-24px_rgb(0_0_0/0.45),0_2px_6px_-2px_rgb(0_0_0/0.12)]"
       style={{ height: SEG_H }}
       onPointerDown={() => setPressed(true)}
@@ -981,16 +1094,7 @@ function PresetLens({ index, onChange }: { index: number; onChange: (i: number) 
 function Logo() {
   return (
     <span className="flex items-center gap-2.5">
-      <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
-        <defs>
-          <linearGradient id="rs-logo" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" stopColor="#ffb547" />
-            <stop offset="1" stopColor="#ff4d6d" />
-          </linearGradient>
-        </defs>
-        <rect width="28" height="28" rx="9" fill="url(#rs-logo)" />
-        <path d="M5 14c2.2-5 4.2-5 6 0s3.8 5 6 0 3.8-5 6 0" fill="none" stroke="#1d0a0f" strokeWidth="2.4" strokeLinecap="round" />
-      </svg>
+      <PrismMark />
       <span className="text-[19px] font-bold tracking-[-0.03em]" style={DISPLAY}>
         Resonance
       </span>
@@ -1018,7 +1122,7 @@ function Check() {
 
 function SectionHead({ eyebrow, title, sub, id, center }: { eyebrow: string; title: React.ReactNode; sub?: string; id: string; center?: boolean }) {
   return (
-    <div className={cn(center ? "mx-auto max-w-3xl text-center" : "max-w-2xl")}>
+    <div data-reveal="" className={cn(center ? "mx-auto max-w-3xl text-center" : "max-w-2xl")}>
       <p className={cn(LABEL, "text-accent")}>{eyebrow}</p>
       <h2 id={id} className="mt-4 text-[34px] font-bold leading-[0.98] tracking-[-0.04em] sm:text-[56px]" style={DISPLAY}>
         {title}
@@ -1050,29 +1154,870 @@ function PlayIcon({ playing }: { playing: boolean }) {
   )
 }
 
-/** bar.beat.sixteenth readout written through a ref while playing. */
+/** bar.beat.sixteenth readout written into every `[data-beat]` node while playing. */
 function useBeatCounter(playing: boolean, bpm: number) {
-  const ref = React.useRef<HTMLSpanElement>(null)
   React.useEffect(() => {
     const write = () => {
-      const el = ref.current
-      if (!el) return
-      if (!playing) {
-        el.textContent = "001.1.1"
-        return
+      let text = "001.1.1"
+      if (playing) {
+        const sixteenths = Math.floor(((performance.now() - TRANSPORT.start) / 1000) * (bpm / 60) * 4)
+        const bar = Math.floor(sixteenths / 16) + 1
+        const beat = Math.floor((sixteenths % 16) / 4) + 1
+        const six = (sixteenths % 4) + 1
+        text = `${String(bar).padStart(3, "0")}.${beat}.${six}`
       }
-      const sixteenths = Math.floor(((performance.now() - TRANSPORT.start) / 1000) * (bpm / 60) * 4)
-      const bar = Math.floor(sixteenths / 16) + 1
-      const beat = Math.floor((sixteenths % 16) / 4) + 1
-      const six = (sixteenths % 4) + 1
-      el.textContent = `${String(bar).padStart(3, "0")}.${beat}.${six}`
+      document.querySelectorAll<HTMLElement>("[data-beat]").forEach((el) => {
+        if (el.textContent !== text) el.textContent = text
+      })
     }
     write()
     if (!playing) return
     const id = window.setInterval(write, 60)
     return () => clearInterval(id)
   }, [playing, bpm])
-  return ref
+}
+
+// ---------------------------------------------------------------------------
+// Page-wide styles: glass plate specular + spectral rim, scroll reveals,
+// prism ornament motion. Plain CSS so it costs nothing per frame.
+// ---------------------------------------------------------------------------
+
+const SPECTRUM = ["#ff3b5c", "#ff8a3d", "#ffd447", "#6dff9e", "#3ddcff", "#5b7bff", "#b05cff"] as const
+const SPECTRAL_CONIC = `#ff4d6d, #ffb547, #fff27a, #6dffb5, #4dd7ff, #8d7bff, #ff5cd6, #ff4d6d`
+
+const GLOBAL_CSS = `
+.rs-root [data-plate]{position:relative}
+.rs-root [data-plate]::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:3;opacity:0;transition:opacity .45s ease;
+  background:radial-gradient(560px circle at var(--mx,50%) var(--my,-30%),rgb(255 255 255/.085),rgb(255 226 200/.03) 34%,transparent 62%)}
+.rs-root [data-plate]::after{content:"";position:absolute;inset:0;border-radius:inherit;padding:1px;pointer-events:none;z-index:3;opacity:0;transition:opacity .45s ease;
+  background:conic-gradient(from var(--ang,0deg) at var(--mx,50%) var(--my,50%),${SPECTRAL_CONIC});
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
+.rs-root [data-plate]:hover::before{opacity:1}
+.rs-root [data-plate]:hover::after{opacity:.9}
+.rs-root [data-plate][data-glow]::after{opacity:.5}
+.rs-root [data-reveal]{transition:opacity .9s cubic-bezier(.2,.75,.2,1),transform 1s cubic-bezier(.2,.75,.2,1),text-shadow 1.2s cubic-bezier(.2,.75,.2,1);transition-delay:var(--rd,0ms)}
+.rs-root [data-reveal="out"]{opacity:0;transform:translate3d(0,34px,0);text-shadow:-8px 0 rgb(255 42 85/.8),8px 0 rgb(42 216 255/.8)}
+@keyframes rs-shimmer{0%,100%{opacity:.5}50%{opacity:1}}
+@keyframes rs-flow{to{stroke-dashoffset:-320}}
+.rs-root .rs-ray{animation:rs-shimmer 3.8s ease-in-out infinite}
+.rs-root .rs-flow{stroke-dasharray:70 250;animation:rs-flow 3.2s linear infinite}
+@media (prefers-reduced-motion:reduce){
+  .rs-root [data-reveal]{transition:none!important;opacity:1!important;transform:none!important;text-shadow:none!important}
+  .rs-root .rs-ray,.rs-root .rs-flow{animation:none}
+}
+`
+
+/** Pointer-tracked specular + rim angle for every `[data-plate]`, and scroll reveals. */
+function usePrismPage(rootRef: React.RefObject<HTMLDivElement | null>) {
+  React.useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse") return
+      const plate = (e.target as Element | null)?.closest?.<HTMLElement>("[data-plate]")
+      if (!plate) return
+      const r = plate.getBoundingClientRect()
+      const x = e.clientX - r.left
+      const y = e.clientY - r.top
+      plate.style.setProperty("--mx", `${x.toFixed(1)}px`)
+      plate.style.setProperty("--my", `${y.toFixed(1)}px`)
+      plate.style.setProperty("--ang", `${((Math.atan2(y - r.height / 2, x - r.width / 2) * 180) / Math.PI).toFixed(1)}deg`)
+    }
+    root.addEventListener("pointermove", onMove, { passive: true })
+
+    let io: IntersectionObserver | null = null
+    if (!reducedMotion() && typeof IntersectionObserver !== "undefined") {
+      const els = Array.from(root.querySelectorAll<HTMLElement>("[data-reveal]"))
+      io = new IntersectionObserver(
+        (entries) => {
+          for (const en of entries) {
+            if (!en.isIntersecting) continue
+            ;(en.target as HTMLElement).dataset.reveal = "in"
+            io?.unobserve(en.target)
+          }
+        },
+        { rootMargin: "0px 0px -8% 0px", threshold: 0.08 },
+      )
+      const vh = window.innerHeight
+      for (const el of els) {
+        if (el.getBoundingClientRect().top < vh * 0.92) continue // already on screen: never hide it
+        el.dataset.reveal = "out"
+        io.observe(el)
+      }
+    }
+    return () => {
+      root.removeEventListener("pointermove", onMove)
+      io?.disconnect()
+    }
+  }, [rootRef])
+}
+
+// ---------------------------------------------------------------------------
+// Prism light motif — strands enter a glass prism and fan out as a spectrum
+// ---------------------------------------------------------------------------
+
+function PrismMark({ size = 28 }: { size?: number }) {
+  const id = React.useId().replace(/[^\w-]/g, "")
+  return (
+    <svg width={size} height={size} viewBox="0 0 28 28" aria-hidden="true">
+      <defs>
+        <linearGradient id={`${id}-g`} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#fff" stopOpacity="0.55" />
+          <stop offset="1" stopColor="#fff" stopOpacity="0.06" />
+        </linearGradient>
+      </defs>
+      <rect x="0.5" y="0.5" width="27" height="27" rx="8.5" fill="#1d1311" stroke="rgb(255 255 255 / 0.14)" />
+      <path d="M2.5 15.6 C5 14.2 7.5 15.8 11.3 14.3" fill="none" stroke="#ffb547" strokeWidth="1.6" strokeLinecap="round" />
+      {["#ff4d6d", "#ffd447", "#5cffb0", "#4dd7ff", "#a77bff"].map((c, i) => (
+        <path key={c} d={`M17.4 14.9 L25.6 ${10.6 + i * 2.3}`} stroke={c} strokeWidth="1.25" strokeLinecap="round" />
+      ))}
+      <path d="M14 5.6 L21.4 20.6 H6.6 Z" fill={`url(#${id}-g)`} stroke="#f7ecdf" strokeOpacity="0.9" strokeWidth="1.1" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function PrismOrnament({ colors, className }: { colors: readonly string[]; className?: string }) {
+  const id = React.useId().replace(/[^\w-]/g, "")
+  const entry = [271, 196]
+  const exit = [394, 208]
+  const stems = ["Drums", "808", "Keys", "Vox", "Pads", "FX", "Air"]
+  const ray = (i: number) => {
+    const y0 = 96 + i * 37
+    return `M${exit[0]} ${exit[1] - 1.5 + i * 0.5} L640 ${y0} L640 ${y0 + 30} L${exit[0]} ${exit[1] + i * 0.5} Z`
+  }
+  return (
+    <svg viewBox="0 0 640 380" className={className} role="img" aria-label="Four strands of sound enter a glass prism and fan out into a spectrum of stems">
+      <defs>
+        <linearGradient id={`${id}-glass`} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#fff" stopOpacity="0.26" />
+          <stop offset="0.55" stopColor="#fff" stopOpacity="0.06" />
+          <stop offset="1" stopColor="#fff" stopOpacity="0.12" />
+        </linearGradient>
+        <linearGradient id={`${id}-edge`} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#fff" stopOpacity="0.95" />
+          <stop offset="1" stopColor="#fff" stopOpacity="0.25" />
+        </linearGradient>
+        {SPECTRUM.map((c, i) => (
+          <linearGradient key={c} id={`${id}-r${i}`} x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0" stopColor={c} stopOpacity="0.95" />
+            <stop offset="1" stopColor={c} stopOpacity="0.05" />
+          </linearGradient>
+        ))}
+        <filter id={`${id}-blur`} x="-20%" y="-20%" width="140%" height="140%">
+          <feGaussianBlur stdDeviation="9" />
+        </filter>
+        <filter id={`${id}-soft`} x="-20%" y="-50%" width="140%" height="200%">
+          <feGaussianBlur stdDeviation="2.2" />
+        </filter>
+      </defs>
+      {/* incoming strands */}
+      <g fill="none" strokeLinecap="round">
+        {colors.map((c, i) => {
+          const y = 120 + i * 52
+          const d = `M0 ${y} C 70 ${y - 46 + i * 18}, 150 ${y + 40 - i * 22}, ${entry[0]} ${entry[1]}`
+          return (
+            <g key={i}>
+              <path d={d} stroke={c} strokeOpacity="0.35" strokeWidth="5" filter={`url(#${id}-soft)`} />
+              <path d={d} stroke={c} strokeWidth="1.6" />
+              <path d={d} className="rs-flow" stroke="#fff4e6" strokeWidth="1.6" style={{ animationDelay: `${-i * 0.7}s` }} />
+            </g>
+          )
+        })}
+      </g>
+      {/* spectrum */}
+      <g filter={`url(#${id}-blur)`} opacity="0.75">
+        {SPECTRUM.map((_, i) => (
+          <path key={i} d={ray(i)} fill={`url(#${id}-r${i})`} />
+        ))}
+      </g>
+      {SPECTRUM.map((c, i) => (
+        <g key={c} className="rs-ray" style={{ animationDelay: `${-i * 0.45}s` }}>
+          <path d={ray(i)} fill={`url(#${id}-r${i})`} opacity="0.8" />
+          <text x="632" y={96 + i * 37 + 19} textAnchor="end" fontSize="10.5" letterSpacing="1.6" fill={c} style={{ textTransform: "uppercase" }}>
+            {stems[i]}
+          </text>
+        </g>
+      ))}
+      {/* beam inside the glass */}
+      <path d={`M${entry[0]} ${entry[1]} L${exit[0]} ${exit[1]}`} stroke="#fff6ea" strokeWidth="7" strokeOpacity="0.35" filter={`url(#${id}-soft)`} />
+      <path d={`M${entry[0]} ${entry[1]} L${exit[0]} ${exit[1]}`} stroke="#fffaf2" strokeWidth="1.8" />
+      {/* prism */}
+      <path d="M330 34 L446 334 H214 Z" fill={`url(#${id}-glass)`} stroke={`url(#${id}-edge)`} strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="M330 34 L214 334" stroke="#fff" strokeOpacity="0.8" strokeWidth="1.2" />
+      <path d="M330 60 L236 318" stroke="#fff" strokeOpacity="0.16" strokeWidth="6" strokeLinecap="round" />
+      <path d="M232 326 H428" stroke="#fff" strokeOpacity="0.22" strokeWidth="1" />
+      <g opacity="0.55" filter={`url(#${id}-soft)`}>
+        {SPECTRUM.map((c, i) => (
+          <ellipse key={c} cx={280 + i * 17} cy="350" rx="12" ry="3" fill={c} />
+        ))}
+      </g>
+      <text x="8" y="104" fontSize="10.5" letterSpacing="1.6" fill="#a8968a" style={{ textTransform: "uppercase" }}>
+        mix bus in
+      </text>
+    </svg>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Hero — content (rendered once for real, 3× inside the lens), micro detail,
+// and the Prism lens centrepiece that rides the strands.
+// ---------------------------------------------------------------------------
+
+const H1_TYPE = "text-[48px] font-extrabold leading-[0.9] tracking-[-0.055em] sm:text-[96px] lg:text-[148px]"
+const HERO_GRADIENT =
+  "bg-[radial-gradient(70%_55%_at_50%_48%,rgb(255_77_109/0.17),transparent_70%),radial-gradient(40%_40%_at_85%_8%,rgb(255_181_71/0.09),transparent_70%),radial-gradient(35%_35%_at_10%_90%,rgb(180_140_255/0.07),transparent_70%)]"
+
+function HeadlineLines({ tone }: { tone?: "r" | "c" }) {
+  const solid = tone === "r" ? "text-[#ff2a55]" : tone === "c" ? "text-[#2ad8ff]" : ""
+  return (
+    <>
+      <span className={cn("block", solid)}>Make it</span>
+      <span
+        data-line2=""
+        className={cn(
+          "block pb-[0.08em] pr-[0.04em]",
+          solid || "bg-gradient-to-r from-accent via-[#ff7a5c] to-primary bg-clip-text text-transparent",
+        )}
+      >
+        resonate.
+      </span>
+    </>
+  )
+}
+
+function HeroBackdrop() {
+  return (
+    <div aria-hidden="true" className="absolute inset-0 bg-background">
+      <div className={cn("absolute inset-0", HERO_GRADIENT)} />
+      <div className="absolute inset-0 bg-[linear-gradient(rgb(255_255_255/0.025)_1px,transparent_1px),linear-gradient(90deg,rgb(255_255_255/0.025)_1px,transparent_1px)] bg-[size:96px_96px] [mask-image:radial-gradient(70%_60%_at_50%_45%,#000,transparent)]" />
+    </div>
+  )
+}
+
+type HeroContentProps = {
+  copy?: boolean
+  playing: boolean
+  tempo: number
+  preset: Preset
+  onToggle?: () => void
+  h1Ref?: React.Ref<HTMLDivElement>
+  abRefs?: React.MutableRefObject<(HTMLDivElement | null)[]>
+}
+
+const HeroContent = React.memo(function HeroContent({ copy, playing, tempo, preset, onToggle, h1Ref, abRefs }: HeroContentProps) {
+  const chip = "inline-flex items-center gap-2 rounded-full border border-border py-1.5 pl-1.5 pr-4 text-[13px] text-muted-foreground"
+  const chipInner = (
+    <>
+      <span className="flex items-center gap-1.5 rounded-full bg-primary/15 py-0.5 pl-1 pr-2.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-primary">
+        <PrismMark size={16} />
+        New
+      </span>
+      <span className="sm:hidden">Live 8-person sessions</span>
+      <span className="hidden sm:inline">Live sessions for up to 8 collaborators</span>
+      <span aria-hidden="true" className="text-foreground">→</span>
+    </>
+  )
+  const playCls =
+    "relative grid size-14 place-items-center rounded-full bg-primary text-primary-foreground shadow-[0_0_0_6px_rgb(255_77_109/0.18),0_12px_30px_-6px_rgb(255_77_109/0.8)] transition active:scale-95"
+  return (
+    <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col items-center justify-center px-5 pb-14 pt-12 text-center sm:px-8 sm:pb-14 sm:pt-12">
+      {copy ? (
+        <span className={cn(chip, "bg-card")}>{chipInner}</span>
+      ) : (
+        <a href="#collab" className={cn(chip, "bg-card/85", FOCUS)}>
+          {chipInner}
+        </a>
+      )}
+      <div ref={h1Ref} className="relative mt-7">
+        {copy ? (
+          <div className={H1_TYPE} style={DISPLAY}>
+            <HeadlineLines />
+          </div>
+        ) : (
+          <>
+            {/* RGB-offset copies sit behind the crisp headline: only the fringes show */}
+            {(["r", "c"] as const).map((t, i) => (
+              <div
+                key={t}
+                ref={(el) => void (abRefs && (abRefs.current[i] = el))}
+                aria-hidden="true"
+                className={cn(H1_TYPE, "pointer-events-none absolute inset-0 select-none opacity-0 mix-blend-screen will-change-[transform,opacity]")}
+                style={DISPLAY}
+              >
+                <HeadlineLines tone={t} />
+              </div>
+            ))}
+            <h1 id="hero-title" className={cn(H1_TYPE, "relative")} style={DISPLAY}>
+              <HeadlineLines />
+            </h1>
+          </>
+        )}
+      </div>
+      <p className="mt-6 max-w-[34rem] text-[17px] leading-relaxed text-foreground/75 sm:text-lg">
+        A complete music studio in your browser — a 128-track mixer, 1.2M cleared sounds and real-time collaboration.
+        Nothing to install. Press play.
+      </p>
+
+      <div className="mt-10 flex w-full flex-col items-center gap-4 sm:mt-12 sm:flex-row sm:justify-center">
+        <div className={cn("flex items-center gap-3 rounded-full border border-foreground/10 p-2 pr-5", "bg-background/80")}>
+          {copy ? (
+            <span className={playCls}>
+              <PlayIcon playing={playing} />
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={onToggle}
+              aria-pressed={playing}
+              aria-label={playing ? "Pause demo session" : "Play demo session"}
+              className={cn(playCls, FOCUS)}
+            >
+              {playing && <span aria-hidden="true" className="absolute inset-0 animate-ping rounded-full bg-primary/40 [animation-duration:1s] motion-reduce:hidden" />}
+              <span className="relative"><PlayIcon playing={playing} /></span>
+            </button>
+          )}
+          <div className="text-left">
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-2xl font-semibold tabular-nums tracking-tight">{tempo}</span>
+              <span className="text-[11px] uppercase tracking-[0.2em] text-muted-foreground">bpm</span>
+              <span className="mx-1.5 h-4 w-px self-center bg-border" />
+              <span data-beat="" className="font-mono text-sm tabular-nums text-accent">001.1.1</span>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {playing ? "Playing" : "Demo"} · {preset.name} · {preset.key}
+            </p>
+          </div>
+        </div>
+        {copy ? (
+          <span className={cn(btnPrimary, "h-[72px] px-8 text-base")}>
+            Start a session — free <span aria-hidden="true">→</span>
+          </span>
+        ) : (
+          <a href="#pricing" className={cn(btnPrimary, "h-[72px] px-8 text-base")}>
+            Start a session — free
+            <span aria-hidden="true">→</span>
+          </a>
+        )}
+      </div>
+      <p className="mt-5 text-[13px] text-muted-foreground">
+        No credit card · Works in Chrome, Safari, Edge &amp; Firefox · 48 kHz / 24-bit
+      </p>
+    </div>
+  )
+})
+
+const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+const noteOf = (f: number) => {
+  const m = Math.round(69 + 12 * Math.log2(f / 440))
+  return `${NOTE_NAMES[((m % 12) + 12) % 12]}${Math.floor(m / 12) - 1}`
+}
+/** Lens x (0–1) → pitch on a five-octave log scale. */
+const freqAt = (u: number) => 55 * Math.pow(2, clamp(u, 0, 1) * 5)
+
+/** The micro-scale only legible through the hero lens: waveform grid + annotations. */
+const HeroMicro = React.memo(function HeroMicro({ W, bandY }: { W: number; bandY: number }) {
+  const band = 360
+  const top = bandY - band / 2
+  const labels = React.useMemo(() => {
+    let seed = 17
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647)
+    const extras = ["Q 0.71 · bell", "attack 4 ms", "sidechain ← kick", "−6.0 dB · bus A", "swing 54 %", "LUFS −14.2", "pan L 12", "tape sat 0.3"]
+    return Array.from({ length: Math.max(18, Math.round(W / 34)) }, (_, i) => {
+      const f = 55 * Math.pow(2, (((i * 7) % 60) / 12))
+      const text =
+        i % 4 === 3
+          ? extras[(i >> 2) % extras.length]
+          : `${f < 1000 ? Math.round(f) : (f / 1000).toFixed(2) + "k"} Hz · ${noteOf(f)} · bar ${17 + (i % 6)}.${1 + ((i * 3) % 4)}`
+      return { x: 0.03 + rnd() * 0.94, y: 0.08 + rnd() * 0.84, text, hot: i % 3 === 0 }
+    })
+  }, [W])
+  const wave = React.useMemo(() => {
+    const pts: string[] = []
+    for (let x = 0; x <= W; x += 3) {
+      const y = Math.sin(x * 0.11) * 7 * Math.sin(x * 0.006 + 1) + Math.sin(x * 0.37) * 1.6
+      pts.push(`${x},${(y + 14).toFixed(1)}`)
+    }
+    return pts.join(" ")
+  }, [W])
+  return (
+    <div aria-hidden="true" className="pointer-events-none absolute left-0 right-0" style={{ top, height: band }}>
+      <div
+        className="absolute inset-0 [mask-image:linear-gradient(transparent,#000_18%,#000_82%,transparent)]"
+        style={{
+          backgroundImage:
+            "linear-gradient(rgb(255 181 71 / 0.13) 1px, transparent 1px), linear-gradient(90deg, rgb(255 181 71 / 0.13) 1px, transparent 1px), linear-gradient(rgb(255 236 220 / 0.06) 1px, transparent 1px), linear-gradient(90deg, rgb(255 236 220 / 0.06) 1px, transparent 1px)",
+          backgroundSize: "48px 48px, 48px 48px, 8px 8px, 8px 8px",
+        }}
+      />
+      <svg className="absolute left-0" style={{ top: band / 2 - 14 }} width={W} height={28}>
+        <polyline points={wave} fill="none" stroke="#ffb547" strokeOpacity="0.55" strokeWidth="0.6" />
+      </svg>
+      <div className="absolute inset-x-0 h-[3px] bg-[repeating-linear-gradient(90deg,rgb(255_236_220/0.5)_0_1px,transparent_1px_8px)]" style={{ top: band / 2 + 18 }} />
+      <div className="absolute inset-x-0 h-[7px] bg-[repeating-linear-gradient(90deg,rgb(255_236_220/0.7)_0_1px,transparent_1px_48px)]" style={{ top: band / 2 + 18 }} />
+      {Array.from({ length: Math.ceil(W / 48) }, (_, i) => (
+        <span key={i} className="absolute whitespace-nowrap tabular-nums text-foreground/70" style={{ left: i * 48 + 2, top: band / 2 + 27, fontSize: 5.5, lineHeight: 1 }}>
+          {i % 2 ? `${Math.round(freqAt((i * 48) / W))} Hz` : `bar ${17 + (i >> 3)}.${((i >> 1) % 4) + 1}`}
+        </span>
+      ))}
+      {labels.map((l, i) => (
+        <span
+          key={i}
+          className={cn("absolute whitespace-nowrap tabular-nums uppercase tracking-[0.12em]", l.hot ? "text-accent" : "text-foreground/65")}
+          style={{ left: `${l.x * 100}%`, top: `${l.y * 100}%`, fontSize: 5.5, lineHeight: 1 }}
+        >
+          <span className="mr-[3px] inline-block size-[3px] translate-y-[-1px] rounded-full bg-current align-middle" />
+          {l.text}
+        </span>
+      ))}
+      <span className="absolute -translate-x-1/2 whitespace-nowrap uppercase tracking-[0.2em] text-primary" style={{ left: "50%", top: band / 2 - 30, fontSize: 6, lineHeight: 1 }}>
+        transport · bar <span data-beat="">001.1.1</span> · 220 Hz · A3 · 48 kHz
+      </span>
+    </div>
+  )
+})
+
+type StrandsLook = Pick<StrandsProps, "palette" | "energy" | "glow" | "gain" | "bpm" | "playing">
+
+type HeroProps = {
+  strandProps: StrandsLook
+  playing: boolean
+  tempo: number
+  preset: Preset
+  onToggle: () => void
+}
+
+const HERO_MAG = 1.5
+const HERO_DISPERSION = 0.7
+
+function Hero({ strandProps, playing, tempo, preset, onToggle }: HeroProps) {
+  const uid = React.useId().replace(/[^\w-]/g, "")
+  const secRef = React.useRef<HTMLElement>(null)
+  const h1Ref = React.useRef<HTMLDivElement>(null)
+  const lensRef = React.useRef<HTMLDivElement>(null)
+  const readoutRef = React.useRef<HTMLSpanElement>(null)
+  const abRefs = React.useRef<(HTMLDivElement | null)[]>([])
+  const driver = React.useRef<StrandsDriver | null>(null)
+  const [geo, setGeo] = React.useState({ W: 0, H: 0, bandY: 0 })
+  const geoRef = React.useRef(geo)
+  geoRef.current = geo
+  const [pressed, setPressed] = React.useState(false)
+  const [aria, setAria] = React.useState({ pct: 50, text: "A3 · 220 Hz" })
+  const transport = React.useRef({ playing, tempo })
+  transport.current = { playing, tempo }
+
+  const { W, H, bandY } = geo
+  const D = W >= 1024 ? 272 : W >= 640 ? 212 : 150
+  const bandH = Math.round(W >= 1024 ? H * 0.62 : H * 0.58)
+  const bandTop = Math.round(bandY - bandH / 2)
+
+  useIsoLayoutEffect(() => {
+    const sec = secRef.current
+    const h1 = h1Ref.current
+    if (!sec || !h1) return
+    const measure = () => {
+      const r = sec.getBoundingClientRect()
+      const line = h1.querySelector("[data-line2]")?.getBoundingClientRect()
+      const by = Math.round(line ? line.top - r.top + line.height * 0.5 : r.height * 0.45)
+      const w = Math.round(r.width)
+      const h = Math.round(r.height)
+      setGeo((g) => (g.W === w && g.H === h && g.bandY === by ? g : { W: w, H: h, bandY: by }))
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(sec)
+    ro.observe(h1)
+    return () => ro.disconnect()
+  }, [])
+
+  type Mode = "idle" | "hover" | "drag" | "key" | "hold"
+  const sim = React.useRef({
+    x: 0, y: 0, vx: 0, vy: 0, tx: 0, ty: 0, mode: "idle" as Mode, holdUntil: 0, t: -0.6,
+    ab: 5, abAng: 0, raf: 0, last: 0, placed: false, px: 0, py: 0, pt: 0, readout: "",
+  })
+  const lensGL = React.useRef<{ canvas: HTMLCanvasElement; r: StrandsRenderer } | null>(null)
+  const lens2d = React.useRef<CanvasRenderingContext2D[]>([])
+
+  const idlePoint = (t: number): [number, number] => {
+    const g = geoRef.current
+    const ax = Math.min(g.W * 0.3, 430)
+    return [g.W / 2 + ax * Math.sin(t * 0.3), g.bandY - D * 0.14 + D * 0.12 * Math.sin(t * 0.6 + 0.8)]
+  }
+  const clampPt = (x: number, y: number): [number, number] => {
+    const g = geoRef.current
+    return [clamp(x, D * 0.3, g.W - D * 0.3), clamp(y, D * 0.3, g.H - D * 0.3)]
+  }
+
+  /** Advance the lens by dt seconds (0 + snap = settle), render strands, paint everything. */
+  const step = (dt: number, snap: boolean) => {
+    const s = sim.current
+    const g = geoRef.current
+    if (!g.W) return
+    const now = performance.now()
+    if (s.mode === "hold" && now > s.holdUntil) s.mode = "idle"
+    s.t += dt
+    if (s.mode === "idle") [s.tx, s.ty] = idlePoint(s.t)
+    if (!s.placed || snap) {
+      s.x = s.tx
+      s.y = s.ty
+      s.vx = s.vy = 0
+      s.placed = true
+    } else {
+      s.vx += (STIFFNESS * (s.tx - s.x) - DAMPING * s.vx) * dt
+      s.vy += (STIFFNESS * (s.ty - s.y) - DAMPING * s.vy) * dt
+      s.x += s.vx * dt
+      s.y += s.vy * dt
+    }
+    let pulse = 0
+    const tp = transport.current
+    if (tp.playing && !snap) {
+      const beats = ((now - TRANSPORT.start) / 1000) * (tp.tempo / 60)
+      pulse = Math.exp(-(beats - Math.floor(beats)) * 6)
+    }
+    const speed = Math.min(Math.hypot(s.vx, s.vy) / 320, 4)
+    const stretch = Math.min(speed * 0.07, 0.22)
+    const spread = HERO_DISPERSION * 0.1 + speed * 0.02 + pulse * 0.025
+    const ang = Math.atan2(s.vy, s.vx)
+
+    // Chromatic aberration on the headline: kicked by motion / beat, settles crisp.
+    s.ab = snap ? 0 : Math.max(s.ab * Math.exp(-dt * 4.2), (speed - 0.9) * 1.6, pulse * 3)
+    if (speed > 0.25) s.abAng = ang
+    const [r, c] = abRefs.current
+    const op = s.ab < 0.06 ? 0 : Math.min(0.95, s.ab / 1.6)
+    const dx = Math.cos(s.abAng) * s.ab
+    const dy = Math.sin(s.abAng) * s.ab * 0.5
+    if (r) {
+      r.style.opacity = String(op)
+      r.style.transform = `translate(${dx.toFixed(2)}px, ${dy.toFixed(2)}px)`
+    }
+    if (c) {
+      c.style.opacity = String(op)
+      c.style.transform = `translate(${(-dx).toFixed(2)}px, ${(-dy).toFixed(2)}px)`
+    }
+
+    // Strands bend towards the lens, then render — so the lens copies this exact frame.
+    const drv = driver.current
+    const bandTop = g.bandY - bandH / 2
+    let frame: StrandsFrame | null = null
+    if (drv) {
+      drv.attract(s.x, s.y - bandTop, 0.85)
+      frame = drv.frame(dt, snap)
+    }
+
+    const el = lensRef.current
+    if (!el) return
+    el.style.transform = `translate(${s.x - D / 2}px, ${s.y - D / 2}px)`
+    const body = el.firstElementChild as HTMLElement | null
+    const bp = 1 + pulse * 0.035
+    if (body)
+      body.style.transform = `rotate(${ang}rad) scale(${(1 + stretch) * bp}, ${(1 - stretch * 0.55) * bp}) rotate(${-ang}rad)`
+    const lg = lensGL.current
+    const res = drv?.res()
+    el.querySelectorAll<HTMLElement>("[data-prism-layer]").forEach((layer, i) => {
+      const m = HERO_MAG * (1 + (i - 1) * spread)
+      layer.querySelectorAll<HTMLElement>("[data-world]").forEach((w) => {
+        w.style.transformOrigin = `${s.x}px ${s.y}px`
+        w.style.transform = `translate(${D / 2 - s.x}px, ${D / 2 - s.y}px) scale(${m})`
+      })
+      // The same strands frame, re-rendered zoomed around the lens centre — channel i
+      // at magnification m into a small offscreen GL canvas (one context for all three).
+      if (!lg || !frame || !res) return
+      const sr = res[0] / g.W
+      const half = D / (2 * m)
+      lg.r.render(frame, res, [(s.x - half) * sr, (bandH - (s.y + half - bandTop)) * sr, (2 * half * sr) / lg.canvas.width], i)
+    })
+    // Copy it (small: ~D² px) into each channel layer, between the backdrop and the text,
+    // so the magnified letters occlude the strands exactly like the real hero.
+    if (lg && frame)
+      for (const ctx of lens2d.current) {
+        ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height)
+        ctx.drawImage(lg.canvas, 0, 0, ctx.canvas.width, ctx.canvas.height)
+      }
+    const tag = readoutRef.current?.parentElement
+    if (tag) {
+      const side = s.x > g.W * 0.62 ? "l" : "r"
+      if (tag.dataset.side !== side) {
+        tag.dataset.side = side
+        tag.style.left = side === "r" ? "88%" : "auto"
+        tag.style.right = side === "l" ? "88%" : "auto"
+      }
+    }
+    const f = freqAt(s.x / g.W)
+    const txt = `${noteOf(f)} · ${Math.round(f)} Hz`
+    if (txt !== s.readout && readoutRef.current) {
+      s.readout = txt
+      readoutRef.current.textContent = txt
+    }
+  }
+  const stepRef = React.useRef(step)
+  stepRef.current = step
+
+  const loop = React.useRef({ running: false, invalidate: () => {} })
+  React.useEffect(
+    () => () => {
+      lensGL.current?.r.destroy()
+      lensGL.current = null
+    },
+    [],
+  )
+
+  React.useEffect(() => {
+    if (!W) return
+    const lens = lensRef.current
+    // The lens view is magnified glow — ~0.8 px per CSS px is visually lossless and much cheaper.
+    const cd = Math.min(window.devicePixelRatio || 1, 1.25) * 0.8
+    if (!lensGL.current) {
+      const canvas = document.createElement("canvas")
+      const r = createStrandsRenderer(canvas)
+      if (r) lensGL.current = { canvas, r }
+    }
+    const px = Math.round(D * cd)
+    if (lensGL.current) {
+      lensGL.current.canvas.width = px
+      lensGL.current.canvas.height = px
+    }
+    lens2d.current = []
+    lens?.querySelectorAll<HTMLCanvasElement>("canvas[data-lens-2d]").forEach((c) => {
+      c.width = px
+      c.height = px
+      const ctx = c.getContext("2d")
+      if (ctx) lens2d.current.push(ctx)
+    })
+    const s = sim.current
+    const reduce = reducedMotion()
+    let onscreen = true
+    const tick = (now: number) => {
+      const dt = Math.min((now - s.last) / 1000, 1 / 20)
+      s.last = now
+      stepRef.current(dt, false)
+      s.raf = requestAnimationFrame(tick)
+    }
+    const stop = () => {
+      cancelAnimationFrame(s.raf)
+      s.raf = 0
+      loop.current.running = false
+    }
+    const start = () => {
+      if (reduce || s.raf || !onscreen || document.hidden) return
+      s.last = performance.now()
+      s.raf = requestAnimationFrame(tick)
+      loop.current.running = true
+    }
+    loop.current.invalidate = () => {
+      if (!loop.current.running) stepRef.current(0, true)
+    }
+    stepRef.current(0, !s.placed || reduce)
+    start()
+    const io = new IntersectionObserver(([e]) => {
+      onscreen = e.isIntersecting
+      if (onscreen) start()
+      else stop()
+    })
+    if (secRef.current) io.observe(secRef.current)
+    const onVis = () => (document.hidden ? stop() : start())
+    document.addEventListener("visibilitychange", onVis)
+    // rAF watchdog: throttled frames (background iframes etc.) must not leave the lens stale.
+    const watchdog = window.setInterval(() => {
+      if (s.raf && performance.now() - s.last > 100) stepRef.current(0, true)
+    }, 500)
+    return () => {
+      stop()
+      io.disconnect()
+      document.removeEventListener("visibilitychange", onVis)
+      clearInterval(watchdog)
+    }
+  }, [W, H, bandY, D])
+
+  const toLocal = (e: { clientX: number; clientY: number }) => {
+    const r = secRef.current!.getBoundingClientRect()
+    return [e.clientX - r.left, e.clientY - r.top] as const
+  }
+  const moveTo = (x: number, y: number, mode: Mode) => {
+    const s = sim.current
+    s.mode = mode
+    ;[s.tx, s.ty] = clampPt(x, y)
+    if (reducedMotion() || !loop.current.running) {
+      s.x = s.tx
+      s.y = s.ty
+      stepRef.current(0, true)
+    }
+  }
+  const syncAria = () => {
+    const s = sim.current
+    const f = freqAt(s.tx / Math.max(W, 1))
+    setAria({ pct: Math.round((s.tx / Math.max(W, 1)) * 100), text: `${noteOf(f)} · ${Math.round(f)} Hz` })
+  }
+
+  const onPointerMove = (e: React.PointerEvent) => {
+    const s = sim.current
+    if (e.pointerType !== "mouse" && s.mode !== "drag") return
+    const [px, py] = toLocal(e)
+    const now = performance.now()
+    if (now - s.pt < 80 && !reducedMotion()) {
+      const d = Math.hypot(px - s.px, py - s.py)
+      if (d * 0.1 > s.ab) {
+        s.ab = Math.min(6, d * 0.1)
+        s.abAng = Math.atan2(py - s.py, px - s.px)
+      }
+    }
+    s.px = px
+    s.py = py
+    s.pt = now
+    if (s.mode === "drag") return moveTo(px, py, "drag")
+    if (s.mode === "key" || reducedMotion()) return
+    moveTo(px, py, "hover")
+  }
+  const endDrag = (e: React.PointerEvent) => {
+    const s = sim.current
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
+    setPressed(false)
+    if (s.mode === "drag") {
+      s.mode = e.pointerType === "mouse" ? "hover" : "hold"
+      s.holdUntil = performance.now() + 4000
+      syncAria()
+    }
+  }
+
+  const onKey = (e: React.KeyboardEvent) => {
+    const s = sim.current
+    const stepPx = (e.shiftKey ? 3 : 1) * Math.max(12, W * 0.02)
+    const dirs: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
+    let x = s.mode === "idle" || s.mode === "hover" ? s.x : s.tx
+    let y = s.mode === "idle" || s.mode === "hover" ? s.y : s.ty
+    if (e.key in dirs) {
+      x += dirs[e.key][0] * stepPx
+      y += dirs[e.key][1] * stepPx
+    } else if (e.key === "Home") x = 0
+    else if (e.key === "End") x = W
+    else if (e.key === "PageUp") x += W * 0.1
+    else if (e.key === "PageDown") x -= W * 0.1
+    else if (e.key === "Escape") {
+      s.mode = "idle"
+      return
+    } else return
+    e.preventDefault()
+    moveTo(x, y, "key")
+    syncAria()
+  }
+
+  const lensLayers = W > 0 && (
+    <div
+      ref={lensRef}
+      className="pointer-events-none absolute left-0 top-0 z-10 will-change-transform"
+      style={{ width: D, height: D, scale: pressed ? "1.12" : "1", transition: PRESS }}
+    >
+      <div className={cn("relative size-full rounded-full will-change-transform", LENS_SHADOW)}>
+        <div
+          aria-hidden="true"
+          className="absolute left-[18%] top-[96%] h-[16%] w-[78%] rounded-[50%] opacity-40 blur-[10px] mix-blend-screen"
+          style={{ background: `linear-gradient(100deg, transparent, ${SPECTRUM.join(", ")}, transparent)` }}
+        />
+        <div aria-hidden="true" className="absolute -inset-10 rounded-full bg-[radial-gradient(closest-side,rgb(255_77_109/0.28),rgb(255_181_71/0.08)_60%,transparent)]" />
+        <div aria-hidden="true" className="absolute inset-0 overflow-hidden rounded-full bg-black shadow-[0_30px_60px_-18px_rgb(0_0_0/0.7)]" style={{ isolation: "isolate" }}>
+          {CHANNELS.map((c) => (
+            <div key={c} data-prism-layer="" className="absolute inset-0" style={{ filter: `url(#${uid}-${c})`, mixBlendMode: "screen" }}>
+              <div data-world="" className="absolute left-0 top-0 will-change-transform" style={{ width: W, height: H }}>
+                <HeroBackdrop />
+              </div>
+              <canvas data-lens-2d="" className="absolute inset-0 size-full" />
+              <div data-world="" className="absolute left-0 top-0 flex flex-col will-change-transform" style={{ width: W, height: H }}>
+                <HeroContent copy playing={playing} tempo={tempo} preset={preset} />
+                <HeroMicro W={W} bandY={bandY} />
+              </div>
+            </div>
+          ))}
+        </div>
+        <div aria-hidden="true" className="absolute inset-0 rounded-full" style={HIGHLIGHT} />
+        {/* spectral caustic ring */}
+        <div
+          aria-hidden="true"
+          className="absolute -inset-[2px] animate-[spin_16s_linear_infinite] rounded-full opacity-60 motion-reduce:animate-none"
+          style={{
+            background: `conic-gradient(from 0deg, ${SPECTRAL_CONIC})`,
+            WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 3.5px), #000 calc(100% - 2.5px), #000 calc(100% - 1px), transparent)",
+            mask: "radial-gradient(farthest-side, transparent calc(100% - 3.5px), #000 calc(100% - 2.5px), #000 calc(100% - 1px), transparent)",
+          }}
+        />
+      </div>
+      <span
+        aria-hidden="true"
+        className="absolute left-[88%] top-[2%] hidden whitespace-nowrap rounded-full sm:block border border-foreground/15 bg-background/70 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.18em] text-foreground/80 tabular-nums shadow-[0_8px_20px_-8px_rgb(0_0_0/0.6)]"
+      >
+        <span className="mr-1.5 inline-block size-1.5 rounded-full bg-[conic-gradient(#ff4d6d,#ffb547,#6dffb5,#4dd7ff,#b05cff,#ff4d6d)] align-middle" />
+        <span ref={readoutRef}>A3 · 220 Hz</span> · ×{HERO_MAG}
+      </span>
+      <div
+        role="slider"
+        tabIndex={0}
+        aria-label="Prism lens position — magnifies the hero and reveals hidden frequency annotations"
+        aria-orientation="horizontal"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={aria.pct}
+        aria-valuetext={`${aria.pct}% across · ${aria.text}`}
+        onKeyDown={onKey}
+        onFocus={() => {
+          const s = sim.current
+          const f = freqAt(s.x / Math.max(W, 1))
+          setAria({ pct: Math.round((s.x / Math.max(W, 1)) * 100), text: `${noteOf(f)} · ${Math.round(f)} Hz` })
+        }}
+        onBlur={() => {
+          const s = sim.current
+          if (s.mode === "key") {
+            s.mode = "hold"
+            s.holdUntil = performance.now() + 3000
+          }
+        }}
+        onPointerDown={(e) => {
+          if (e.pointerType === "mouse" || e.button !== 0) return
+          e.currentTarget.setPointerCapture(e.pointerId)
+          e.preventDefault()
+          setPressed(true)
+          const [px, py] = toLocal(e)
+          moveTo(px, py, "drag")
+        }}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        className={cn("pointer-events-none absolute inset-0 touch-none rounded-full [@media(pointer:coarse)]:pointer-events-auto", FOCUS)}
+      />
+    </div>
+  )
+
+  return (
+    <section
+      ref={secRef}
+      id="top"
+      aria-labelledby="hero-title"
+      className="relative isolate flex min-h-[620px] flex-col overflow-hidden sm:min-h-[calc(100svh-68px)]"
+      onPointerMove={onPointerMove}
+      onPointerLeave={(e) => {
+        const s = sim.current
+        if (e.pointerType === "mouse" && s.mode === "hover") s.mode = "idle"
+      }}
+      onPointerDown={(e) => {
+        if (e.pointerType !== "mouse" || e.button !== 0) return
+        if ((e.target as Element).closest("a,button,[role=slider]")) return
+        const s = sim.current
+        const [px, py] = toLocal(e)
+        if (Math.hypot(px - s.x, py - s.y) > D / 2) return
+        setPressed(true)
+        moveTo(px, py, "drag")
+      }}
+      onPointerUp={endDrag}
+    >
+      <ChannelFilters uid={uid} />
+      <div className="absolute inset-0 -z-20">
+        <HeroBackdrop />
+      </div>
+      {W > 0 && (
+        <div className="absolute inset-x-0 -z-10" style={{ top: bandTop, height: bandH }}>
+          <Strands {...strandProps} count={8} span={W >= 1024 ? 1.55 : 1.4} resolution={typeof window !== "undefined" && window.devicePixelRatio > 1.5 ? 0.7 : 0.85} driver={driver} onInvalidate={() => loop.current.invalidate()} />
+        </div>
+      )}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 -z-10 h-32 bg-gradient-to-b from-transparent to-background" />
+      <HeroContent playing={playing} tempo={tempo} preset={preset} onToggle={onToggle} h1Ref={h1Ref} abRefs={abRefs} />
+      {lensLayers}
+    </section>
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -1104,7 +2049,9 @@ export function Resonance() {
   const [reverb, setReverb] = React.useState(preset.reverb)
   const [master, setMaster] = React.useState(-6)
   const [playing, setPlaying] = React.useState(false)
-  const counterRef = useBeatCounter(playing, tempo)
+  useBeatCounter(playing, tempo)
+  const rootRef = React.useRef<HTMLDivElement>(null)
+  usePrismPage(rootRef)
   const [announce, setAnnounce] = React.useState("")
   const gain = master <= -60 ? 0 : Math.pow(10, master / 20) * 1.35
 
@@ -1128,9 +2075,11 @@ export function Resonance() {
 
   return (
     <div
-      className="min-h-screen overflow-x-clip bg-background text-foreground antialiased selection:bg-primary/40"
+      ref={rootRef}
+      className="rs-root min-h-screen overflow-x-clip bg-background text-foreground antialiased selection:bg-primary/40"
       style={{ ...THEME, fontFamily: '"Space Grotesk", system-ui, sans-serif' }}
     >
+      <style>{GLOBAL_CSS}</style>
       <a href="#main" className={cn("sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:rounded-full focus:bg-primary focus:px-4 focus:py-2 focus:text-primary-foreground", FOCUS)}>
         Skip to content
       </a>
@@ -1166,65 +2115,7 @@ export function Resonance() {
 
       <main id="main">
         {/* Hero */}
-        <section id="top" aria-labelledby="hero-title" className="relative isolate flex min-h-[calc(100svh-68px)] flex-col overflow-hidden">
-          <div aria-hidden="true" className="absolute inset-0 -z-20 bg-[radial-gradient(70%_55%_at_50%_62%,rgb(255_77_109/0.16),transparent_70%),radial-gradient(40%_40%_at_85%_10%,rgb(255_181_71/0.08),transparent_70%)]" />
-          <div className="absolute inset-x-0 bottom-0 top-[40%] -z-10 sm:top-[36%]">
-            <Strands {...strandProps} count={8} span={1.45} offset={-0.05} />
-          </div>
-          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 -z-10 h-32 bg-gradient-to-b from-transparent to-background" />
-
-          <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col items-center px-5 pb-10 pt-12 text-center sm:px-8 sm:pt-16">
-            <a href="#collab" className={cn("inline-flex items-center gap-2 rounded-full border border-border bg-card/70 py-1.5 pl-1.5 pr-4 text-[13px] text-muted-foreground backdrop-blur", FOCUS)}>
-              <span className="rounded-full bg-primary/15 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-primary">New</span>
-              Live sessions for up to 8 collaborators
-              <span aria-hidden="true" className="text-foreground">→</span>
-            </a>
-            <h1 id="hero-title" className="mt-7 text-[48px] font-extrabold leading-[0.9] tracking-[-0.055em] sm:text-[96px] lg:text-[148px]" style={DISPLAY}>
-              <span className="block">Make it</span>
-              <span className="block bg-gradient-to-r from-accent via-[#ff7a5c] to-primary bg-clip-text pb-[0.08em] pr-[0.04em] text-transparent">resonate.</span>
-            </h1>
-            <p className="mt-6 max-w-[34rem] text-[17px] leading-relaxed text-foreground/75 sm:text-lg">
-              A complete music studio in your browser — a 128-track mixer, 1.2M cleared sounds and real-time collaboration.
-              Nothing to install. Press play.
-            </p>
-
-            <div className="mt-auto flex w-full flex-col items-center gap-4 pt-10 sm:flex-row sm:justify-center">
-              <div className="flex items-center gap-3 rounded-full border border-foreground/10 bg-background/55 p-2 pr-5 backdrop-blur-xl">
-                <button
-                  type="button"
-                  onClick={togglePlay}
-                  aria-pressed={playing}
-                  aria-label={playing ? "Pause demo session" : "Play demo session"}
-                  className={cn(
-                    "relative grid size-14 place-items-center rounded-full bg-primary text-primary-foreground shadow-[0_0_0_6px_rgb(255_77_109/0.18),0_12px_30px_-6px_rgb(255_77_109/0.8)] transition active:scale-95",
-                    FOCUS,
-                  )}
-                >
-                  {playing && <span aria-hidden="true" className="absolute inset-0 animate-ping rounded-full bg-primary/40 [animation-duration:1s] motion-reduce:hidden" />}
-                  <span className="relative"><PlayIcon playing={playing} /></span>
-                </button>
-                <div className="text-left">
-                  <div className="flex items-baseline gap-1.5">
-                    <span className="text-2xl font-semibold tabular-nums tracking-tight">{tempo}</span>
-                    <span className="text-[11px] uppercase tracking-[0.2em] text-muted-foreground">bpm</span>
-                    <span className="mx-1.5 h-4 w-px self-center bg-border" />
-                    <span ref={counterRef} className="font-mono text-sm tabular-nums text-accent">001.1.1</span>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {playing ? "Playing" : "Demo"} · {preset.name} · {preset.key}
-                  </p>
-                </div>
-              </div>
-              <a href="#pricing" className={cn(btnPrimary, "h-[72px] px-8 text-base")}>
-                Start a session — free
-                <span aria-hidden="true">→</span>
-              </a>
-            </div>
-            <p className="mt-5 text-[13px] text-muted-foreground">
-              No credit card · Works in Chrome, Safari, Edge &amp; Firefox · 48 kHz / 24-bit
-            </p>
-          </div>
-        </section>
+        <Hero strandProps={strandProps} playing={playing} tempo={tempo} preset={preset} onToggle={togglePlay} />
 
         {/* Artists */}
         <section aria-labelledby="artists-title" className="border-y border-foreground/[0.06] bg-card/40">
@@ -1242,15 +2133,21 @@ export function Resonance() {
 
         {/* Features */}
         <section id="features" aria-labelledby="features-title" className="mx-auto max-w-7xl scroll-mt-20 px-5 py-24 sm:px-8 sm:py-32">
-          <SectionHead
-            id="features-title"
-            eyebrow="The studio"
-            title={<>A whole studio.<br />Zero install.</>}
-            sub="Resonance is built like a desktop DAW and loads like a web page. Open a link and you're recording in under three seconds."
-          />
+          <div className="grid items-center gap-10 lg:grid-cols-[1fr_1.1fr]">
+            <SectionHead
+              id="features-title"
+              eyebrow="The studio"
+              title={<>A whole studio.<br />Zero install.</>}
+              sub="Resonance is built like a desktop DAW and loads like a web page. One signal goes in; every stem, bus and master comes out — split cleanly, like light through glass."
+            />
+            <div data-reveal="" className="relative" style={{ ["--rd" as string]: "120ms" }}>
+              <div aria-hidden="true" className="absolute inset-[10%] -z-10 rounded-full bg-[radial-gradient(closest-side,rgb(255_77_109/0.18),transparent)] blur-2xl" />
+              <PrismOrnament colors={preset.colors} className="h-auto w-full" />
+            </div>
+          </div>
           <ul className="mt-14 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-            {FEATURES.map((f) => (
-              <li key={f.title} className={cn(PLATE, "flex flex-col p-7")}>
+            {FEATURES.map((f, i) => (
+              <li key={f.title} data-plate="" data-reveal="" style={{ ["--rd" as string]: `${(i % 3) * 90}ms` }} className={cn(PLATE, "flex flex-col p-7")}>
                 <div className="flex items-start justify-between">
                   <Icon d={f.icon} />
                   <div className="text-right">
@@ -1281,8 +2178,8 @@ export function Resonance() {
               </button>
             </div>
 
-            <div className="mt-14 grid gap-5 lg:grid-cols-[1.05fr_1fr]">
-              <div className={cn(PLATE, "relative min-h-[320px] overflow-hidden lg:min-h-0")}>
+            <div data-reveal="" className="mt-14 grid gap-5 lg:grid-cols-[1.05fr_1fr]">
+              <div data-plate="" className={cn(PLATE, "relative min-h-[320px] overflow-hidden lg:min-h-0")}>
                 <div aria-hidden="true" className="absolute inset-0 bg-[linear-gradient(rgb(255_255_255/0.035)_1px,transparent_1px),linear-gradient(90deg,rgb(255_255_255/0.035)_1px,transparent_1px)] bg-[size:100%_25%,10%_100%]" />
                 <Strands {...strandProps} count={6} span={1.3} />
                 <div className="absolute inset-x-6 top-5 flex items-start justify-between">
@@ -1310,7 +2207,7 @@ export function Resonance() {
                 <WakeSlider label="Reverb" hint="Ch 3" value={reverb} onChange={setReverb} min={0} max={100} step={1} format={(v) => `${v}%`} />
               </div>
             </div>
-            <div className="mt-5">
+            <div data-reveal="" className="mt-5">
               <WakeSlider
                 lens
                 label="Master"
@@ -1337,7 +2234,7 @@ export function Resonance() {
               title={<>Pick a vibe.<br />Start mid-groove.</>}
               sub="Presets load a tempo, key, swing, drum kit and mix bus in one move — and recolour the whole studio. The lens shows each preset's tempo and key before you commit."
             />
-            <div className={cn(PLATE, "overflow-hidden p-5 sm:p-7")}>
+            <div data-plate="" data-reveal="" style={{ ["--rd" as string]: "120ms" }} className={cn(PLATE, "overflow-hidden p-5 sm:p-7")}>
               <PresetLens index={presetIndex} onChange={choosePreset} />
               <div className="relative mt-5 h-44 overflow-hidden rounded-2xl border border-border bg-background">
                 <Strands {...strandProps} count={7} span={1.6} />
@@ -1377,7 +2274,7 @@ export function Resonance() {
                 ))}
               </ul>
             </div>
-            <figure className={cn(PLATE, "p-5 sm:p-6")} aria-label="Shared session preview">
+            <figure data-plate="" data-reveal="" style={{ ["--rd" as string]: "120ms" }} className={cn(PLATE, "p-5 sm:p-6")} aria-label="Shared session preview">
               <div className="flex items-center justify-between">
                 <div>
                   <p className={LABEL}>Session · Night Bus v7</p>
@@ -1440,9 +2337,13 @@ export function Resonance() {
         <section id="pricing" aria-labelledby="pricing-title" className="mx-auto max-w-7xl scroll-mt-20 px-5 py-24 sm:px-8 sm:py-32">
           <SectionHead id="pricing-title" center eyebrow="Pricing" title="Start free. Scale when it hits." sub="Every plan includes the full engine and the mixer. Upgrade for tracks, sounds and seats." />
           <ul className="mt-14 grid gap-5 lg:grid-cols-3">
-            {PLANS.map((p) => (
+            {PLANS.map((p, i) => (
               <li
                 key={p.name}
+                data-plate=""
+                data-glow={p.featured ? "" : undefined}
+                data-reveal=""
+                style={{ ["--rd" as string]: `${i * 90}ms` }}
                 className={cn(
                   PLATE,
                   "relative flex flex-col p-7 sm:p-8",
@@ -1478,7 +2379,7 @@ export function Resonance() {
         <section aria-labelledby="quote-title" className="border-t border-foreground/[0.06]">
           <div className="mx-auto max-w-5xl px-5 py-24 sm:px-8 sm:py-32">
             <h2 id="quote-title" className="sr-only">What artists say</h2>
-            <figure>
+            <figure data-reveal="">
               <svg width="44" height="34" viewBox="0 0 44 34" aria-hidden="true" className="text-primary">
                 <path fill="currentColor" d="M0 34V20C0 8 6 1 17 0l2 5c-6 2-9 6-9 12h8v17H0zm25 0V20c0-12 6-19 17-20l2 5c-6 2-9 6-9 12h8v17H25z" />
               </svg>
@@ -1499,8 +2400,16 @@ export function Resonance() {
 
         {/* CTA */}
         <section aria-labelledby="cta-title" className="mx-auto max-w-7xl px-5 pb-24 sm:px-8 sm:pb-32">
-          <div className={cn(PLATE, "relative isolate overflow-hidden px-6 py-16 text-center sm:px-12 sm:py-24")}>
+          <div data-plate="" data-reveal="" className={cn(PLATE, "relative isolate overflow-hidden px-6 py-16 text-center sm:px-12 sm:py-24")}>
             <div aria-hidden="true" className="absolute inset-0 -z-10 bg-[radial-gradient(60%_80%_at_50%_120%,rgb(255_77_109/0.35),transparent_70%),radial-gradient(40%_60%_at_80%_-10%,rgb(255_181_71/0.18),transparent_70%)]" />
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 -z-10 opacity-[0.22] [mask-image:radial-gradient(75%_95%_at_50%_100%,#000_20%,transparent_75%)]"
+              style={{ background: `conic-gradient(from 270deg at 50% 112%, transparent 12deg, ${SPECTRUM.map((c, i) => `${c} ${22 + i * 20}deg ${32 + i * 20}deg, transparent ${34 + i * 20}deg ${40 + i * 20}deg`).join(", ")}, transparent 175deg)` }}
+            />
+            <div aria-hidden="true" className="mx-auto mb-6 w-fit rounded-2xl border border-border bg-background/60 p-2 shadow-[0_10px_30px_-10px_rgb(255_77_109/0.5)]">
+              <PrismMark size={40} />
+            </div>
             <p className={cn(LABEL, "text-accent")}>Free forever plan</p>
             <h2 id="cta-title" className="mx-auto mt-5 max-w-3xl text-[44px] font-extrabold leading-[0.95] tracking-[-0.05em] sm:text-[80px]" style={DISPLAY}>
               Your next track starts at {tempo}&nbsp;BPM.

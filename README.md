@@ -3,6 +3,9 @@
 Five full landing-page templates in the **Prism** style of the @moonshot
 component family: card plates, a spring-driven glass lens with RGB chromatic
 dispersion, and hidden micro-detail that is only legible through the lens.
+Every hero is built around a large draggable Prism lens that magnifies the
+living background and headline, with a light-through-a-prism spectrum motif,
+spectral glass card rims and chromatic scroll reveals throughout.
 Each template pairs that lens with its own living background and
 micro-interaction, inspired by [React Bits](https://reactbits.dev) and
 implemented from scratch (no component library — every effect lives inline in

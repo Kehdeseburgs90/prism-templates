@@ -6,12 +6,14 @@ import * as React from "react"
  * Vector — a dark, monochrome + electric-lime landing page for an edge API
  * platform aimed at developers.
  *
- * Sections: sticky glass nav, hero (Line Waves surface, headline, copyable
- * `npm i @vector/sdk` pill, CTAs, uptime pill, stats strip), logos strip,
- * SDK code sample with Prism capsule-lens language tabs, CLI device
- * authorization (Code Slots + typed terminal), global latency showcase (Prism
- * lens slider over 18 edge regions), platform features grid, metrics row,
- * pricing, CTO testimonial, CTA (second Line Waves surface) and footer.
+ * Sections: sticky glass nav (prism logo mark), hero (Line Waves terrain under a
+ * large draggable Prism lens, chromatic headline, spectral light beam,
+ * copyable `npm i @vector/sdk` pill, CTAs, uptime pill, stats strip), logos
+ * strip with a spectrum rule, SDK code sample with Prism capsule-lens language
+ * tabs, CLI device authorization (Code Slots + typed terminal), global latency
+ * showcase (Prism lens slider over 18 edge regions), platform features grid,
+ * metrics row, pricing, CTO testimonial, CTA (second Line Waves surface) and
+ * footer.
  *
  * Effects (all inline, original implementations inspired by React Bits):
  * - Line Waves: Canvas 2D surface of stacked horizontal lines displaced by
@@ -19,12 +21,24 @@ import * as React from "react"
  *   crest brightening, a drifting lime band, and a pointer warp with smooth
  *   falloff. DPR capped at 2, paused off-screen / when hidden, static frame for
  *   reduced motion.
+ * - Hero Prism lens: a 264px glass lens that drifts over the terrain, springs
+ *   after the pointer, can be dragged or moved with the arrow keys, and
+ *   magnifies both the headline and the terrain with RGB dispersion. The
+ *   terrain is copied into three per-channel lens canvases in the same frame
+ *   it is drawn; the text is rendered three more times behind feColorMatrix
+ *   channel filters. Only the lens reveals a hidden edge-latency map
+ *   (coordinate grid, region contours, "fra1 · 11ms" labels). A white beam
+ *   enters the lens and leaves as a spectrum; a rotating caustic ring rims it.
+ * - Chromatic headline: red/cyan offset copies that split with pointer speed
+ *   and settle crisp.
  * - Code Slots: 8-character device code driven by one real input with
  *   rolling, springy character drops, a blinking caret, paste (dash stripped),
  *   Backspace/Delete/arrows, shake + error tint, cascading success checks.
  * - Prism lenses: RGB-dispersed glass lenses (circle on the latency strip,
  *   capsule on the language tabs) with spring motion, speed stretch, press
  *   scale, snapping detents, hidden micro-labels and rAF watchdogs.
+ * - Glass plates: pointer-following specular highlight and a spectral rim on
+ *   hover; sections reveal on scroll with a brief chromatic split.
  */
 
 /* ------------------------------------------------------------------ */
@@ -59,6 +73,7 @@ const CONTAINER = "mx-auto w-full max-w-6xl px-5 sm:px-8"
 const STIFFNESS = 180
 const DAMPING = 20
 const CHANNELS = ["r", "g", "b"] as const
+const CHANNEL_TINT = ["#ff0000", "#00ff00", "#0000ff"]
 const CHANNEL_MATRIX = {
   r: "1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0",
   g: "0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0",
@@ -76,10 +91,15 @@ const HIGHLIGHT: React.CSSProperties = {
 const LENS_SHADOW = "shadow-[0_10px_24px_-6px_rgb(0_0_0/0.4),0_2px_4px_rgb(0_0_0/0.18)]"
 const PRESS = "scale 420ms cubic-bezier(.34,1.56,.64,1)"
 
+const delay = (ms: number) => ({ "--d": `${ms}ms` }) as React.CSSProperties
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 const reducedMotion = () =>
   typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
 const useIsoLayoutEffect = typeof window === "undefined" ? React.useEffect : React.useLayoutEffect
+
+/** Visible spectrum, red → violet, used by every prism-light motif. */
+const SPECTRUM = ["#ff3b5c", "#ff8a3d", "#ffd84a", "#c6ff3d", "#3dffc8", "#3d9bff", "#9d5cff"]
+const SPECTRUM_CONIC = [...SPECTRUM, SPECTRUM[0]].join(",")
 
 const STYLES = `
 @keyframes vx-blink{0%,46%{opacity:1}50%,96%{opacity:0}100%{opacity:1}}
@@ -91,7 +111,19 @@ const STYLES = `
 @keyframes vx-spin{to{transform:rotate(360deg)}}
 @keyframes vx-ping{0%{box-shadow:0 0 0 0 rgb(198 255 61/.55)}80%,100%{box-shadow:0 0 0 7px rgb(198 255 61/0)}}
 @keyframes vx-flow{0%{left:0;opacity:0}12%{opacity:1}88%{opacity:1}100%{left:calc(100% - 8px);opacity:0}}
-@media (prefers-reduced-motion: reduce){[data-anim]{animation:none !important}}
+.vx-caustic{background:conic-gradient(${SPECTRUM_CONIC});-webkit-mask:radial-gradient(closest-side,transparent calc(100% - 3.5px),#000 calc(100% - 2px),#000 calc(100% - 1px),transparent);mask:radial-gradient(closest-side,transparent calc(100% - 3.5px),#000 calc(100% - 2px),#000 calc(100% - 1px),transparent);opacity:.5;animation:vx-spin 16s linear infinite}
+.vx-caustic-in{background:conic-gradient(from 140deg,${SPECTRUM_CONIC});-webkit-mask:radial-gradient(closest-side,transparent 80%,#000 89%,transparent 97%);mask:radial-gradient(closest-side,transparent 80%,#000 89%,transparent 97%);opacity:.16;animation:vx-spin 26s linear infinite reverse}
+[data-plate]{position:relative}
+[data-plate]::before,[data-plate]::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:3;opacity:0;transition:opacity .45s ease}
+[data-plate]::before{background:radial-gradient(520px circle at var(--mx,50%) var(--my,0%),rgb(255 255 255/.07),transparent 42%)}
+[data-plate]::after{padding:1.25px;background:radial-gradient(300px circle at var(--mx,50%) var(--my,0%),transparent,rgb(17 17 17/.62) 100%),conic-gradient(from var(--ma,0deg) at var(--mx,50%) var(--my,0%),${SPECTRUM_CONIC});-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
+[data-plate]:hover::before,[data-plate]:hover::after{opacity:1}
+[data-plate="featured"]::after{opacity:.75}
+[data-reveal]{opacity:0;transform:translateY(28px);transition:opacity .9s cubic-bezier(.2,.8,.2,1) var(--d,0ms),transform 1s cubic-bezier(.2,.8,.2,1) var(--d,0ms)}
+[data-reveal][data-shown]{opacity:1;transform:none}
+[data-reveal] .vx-split{text-shadow:-7px 0 rgb(255 50 90/.6),7px 0 rgb(40 220 255/.6);transition:text-shadow 1.2s cubic-bezier(.2,.8,.2,1) calc(var(--d,0ms) + 120ms)}
+[data-reveal][data-shown] .vx-split{text-shadow:0 0 rgb(255 50 90/0),0 0 rgb(40 220 255/0)}
+@media (prefers-reduced-motion: reduce){[data-anim]{animation:none !important}[data-reveal]{opacity:1;transform:none;transition:none}[data-reveal] .vx-split{text-shadow:none;transition:none}}
 `
 
 /* ------------------------------------------------------------------ */
@@ -171,10 +203,13 @@ type LensPlacement = {
   mag: number
   dispersion: number
   ratio?: number
+  /** Direction of travel (radians) for the speed stretch; 0 stretches horizontally. */
+  angle?: number
 }
 
+/** Positions a lens and its prism layers; returns the dispersion spread it applied. */
 function placeLens(el: HTMLElement | null, o: LensPlacement) {
-  if (!el) return
+  if (!el) return 0
   const speed = Math.min(Math.abs(o.speed), 4)
   const s = Math.min(speed * 0.07, 0.22)
   const spread = (0.1 * o.dispersion + speed * 0.02) * (o.ratio ?? 1)
@@ -182,11 +217,13 @@ function placeLens(el: HTMLElement | null, o: LensPlacement) {
   el.style.height = `${o.h}px`
   el.style.transform = `translate(${o.cx - o.w / 2}px, ${o.cy - o.h / 2}px)`
   const body = el.firstElementChild as HTMLElement | null
-  if (body) body.style.transform = `scale(${1 + s}, ${1 - 0.55 * s})`
+  const stretch = `scale(${1 + s}, ${1 - 0.55 * s})`
+  if (body) body.style.transform = o.angle ? `rotate(${o.angle}rad) ${stretch} rotate(${-o.angle}rad)` : stretch
   el.querySelectorAll<HTMLElement>("[data-prism-layer]").forEach((layer, i) => {
     layer.style.transformOrigin = `${o.cx}px ${o.cy}px`
     layer.style.transform = `translate(${o.w / 2 - o.cx}px, ${o.h / 2 - o.cy}px) scale(${o.mag * (1 + (i - 1) * spread)})`
   })
+  return spread
 }
 
 function ChannelFilters({ uid }: { uid: string }) {
@@ -209,6 +246,7 @@ function Lens({
   sceneW,
   sceneH,
   pressed,
+  ring = false,
   children,
 }: {
   lensRef: React.Ref<HTMLDivElement>
@@ -216,6 +254,8 @@ function Lens({
   sceneW: number
   sceneH: number
   pressed: boolean
+  /** Rotating spectral caustic on the rim (circular lenses only). */
+  ring?: boolean
   children: React.ReactNode
 }) {
   return (
@@ -239,6 +279,7 @@ function Lens({
           ))}
         </div>
         <div className="absolute inset-0 rounded-full" style={HIGHLIGHT} />
+        {ring && <div data-anim="" className="vx-caustic absolute -inset-[2px] rounded-full" />}
       </div>
     </div>
   )
@@ -286,6 +327,9 @@ const field = (x: number, z: number, t: number) =>
   0.16 * Math.sin(x * 3.7 + z * 2.9 - t * 0.8) +
   0.6 * (vnoise(x * 0.7 + t * 0.06, z * 0.9) - 0.5)
 
+/** Called right after every Line Waves frame (dt = 0 for static redraws). */
+type FrameFn = (ctx: CanvasRenderingContext2D, w: number, h: number, dpr: number, dt: number) => void
+
 type WaveProps = {
   lines?: number
   horizon?: number
@@ -293,9 +337,12 @@ type WaveProps = {
   speed?: number
   band?: number
   className?: string
+  onFrame?: React.RefObject<FrameFn | null>
+  /** Filled with a function that redraws one frame on demand (e.g. while paused). */
+  redraw?: React.RefObject<(() => void) | null>
 }
 
-function LineWaves({ lines = 58, horizon = 0.42, amplitude = 1, speed = 1, band = 0.6, className = "" }: WaveProps) {
+function LineWaves({ lines = 58, horizon = 0.42, amplitude = 1, speed = 1, band = 0.6, className = "", onFrame, redraw }: WaveProps) {
   const canvasRef = React.useRef<HTMLCanvasElement>(null)
 
   React.useEffect(() => {
@@ -404,6 +451,7 @@ function LineWaves({ lines = 58, horizon = 0.42, amplitude = 1, speed = 1, band 
       ptr.y += (ptr.ty - ptr.y) * k
       ptr.s += (ptr.ts - ptr.s) * Math.min(1, dt * 4)
       draw()
+      onFrame?.current?.(ctx, W, H, dpr, dt)
       raf = requestAnimationFrame(loop)
     }
     const start = () => {
@@ -424,6 +472,7 @@ function LineWaves({ lines = 58, horizon = 0.42, amplitude = 1, speed = 1, band 
       canvas.width = Math.max(1, Math.round(W * dpr))
       canvas.height = Math.max(1, Math.round(H * dpr))
       draw()
+      onFrame?.current?.(ctx, W, H, dpr, 0)
     }
     const onMove = (e: PointerEvent) => {
       if (reduce || e.pointerType === "touch") return
@@ -440,6 +489,11 @@ function LineWaves({ lines = 58, horizon = 0.42, amplitude = 1, speed = 1, band 
     const onVis = () => (document.hidden ? stop() : start())
 
     resize()
+    if (redraw)
+      redraw.current = () => {
+        draw()
+        onFrame?.current?.(ctx, W, H, dpr, 0)
+      }
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(resize) : null
     ro?.observe(canvas)
     const io =
@@ -457,13 +511,14 @@ function LineWaves({ lines = 58, horizon = 0.42, amplitude = 1, speed = 1, band 
     start()
     return () => {
       stop()
+      if (redraw) redraw.current = null
       ro?.disconnect()
       io?.disconnect()
       document.removeEventListener("visibilitychange", onVis)
       host.removeEventListener("pointermove", onMove)
       host.removeEventListener("pointerleave", onLeave)
     }
-  }, [lines, horizon, amplitude, speed, band])
+  }, [lines, horizon, amplitude, speed, band, onFrame, redraw])
 
   return <canvas ref={canvasRef} aria-hidden="true" className={`pointer-events-none block ${className}`} />
 }
@@ -473,14 +528,71 @@ function LineWaves({ lines = 58, horizon = 0.42, amplitude = 1, speed = 1, band 
 /* ------------------------------------------------------------------ */
 
 function Logo({ className = "" }: { className?: string }) {
+  // A white beam enters a lime ▽ prism (the "V") and leaves as a spectrum.
   return (
     <span className={`inline-flex items-center gap-2.5 ${className}`}>
-      <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
-        <rect width="24" height="24" rx="6" fill="var(--primary)" />
-        <path d="M6.5 7.5 12 17l5.5-9.5" fill="none" stroke="#0a0a0a" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+      <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+        <rect x=".5" y=".5" width="27" height="27" rx="8" fill="#121212" stroke="rgb(255 255 255 / .12)" />
+        <path d="M2.5 12.2 10.6 14" stroke="#fff" strokeWidth="1.3" strokeLinecap="round" />
+        {SPECTRUM.map((c, i) => (
+          <path key={c} d={`M17.4 14 L26 ${12.6 + i * 1.75}`} stroke={c} strokeWidth=".9" strokeLinecap="round" opacity=".95" />
+        ))}
+        <path d="M7 7.2h14L14 21.2Z" fill="var(--primary)" />
+        <path d="M7 7.2h14" stroke="#fff" strokeOpacity=".7" strokeWidth=".8" />
       </svg>
       <span className="text-[17px] font-semibold tracking-[-0.03em] text-foreground">Vector</span>
     </span>
+  )
+}
+
+/** Inline prism glyph: white line in, glass triangle, fanned spectrum out. */
+function PrismGlyph({ className = "" }: { className?: string }) {
+  const id = React.useId().replace(/[^\w-]/g, "")
+  return (
+    <svg viewBox="0 0 44 14" className={`h-3.5 w-11 shrink-0 ${className}`} aria-hidden="true">
+      <path d="M0 7.6h14.5" stroke={`url(#${id}-beam)`} strokeWidth="1.2" />
+      <defs>
+        <linearGradient id={`${id}-beam`} x1="0" x2="1">
+          <stop offset="0" stopColor="#fff" stopOpacity="0" />
+          <stop offset="1" stopColor="#fff" />
+        </linearGradient>
+      </defs>
+      {SPECTRUM.map((c, i) => (
+        <path key={c} d={`M22 7.4 L44 ${3.2 + i * 1.6}`} stroke={c} strokeWidth=".8" opacity=".9" />
+      ))}
+      <path d="M13 12.5 18.5 1.5 24 12.5Z" fill="rgb(255 255 255 / .08)" stroke="rgb(255 255 255 / .75)" strokeWidth=".9" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+/** Full-width divider: a white hairline hits a small prism and fans into a spectrum. */
+function SpectrumRule({ className = "" }: { className?: string }) {
+  const id = React.useId().replace(/[^\w-]/g, "")
+  return (
+    <div aria-hidden="true" className={`pointer-events-none flex items-center ${className}`}>
+      <div className="h-px flex-1 bg-gradient-to-r from-transparent via-white/25 to-white/80" />
+      <svg viewBox="0 0 30 26" className="h-[26px] w-[30px] shrink-0">
+        <path d="M3 23 15 2.5 27 23Z" fill="rgb(255 255 255 / .05)" stroke="rgb(255 255 255 / .6)" strokeWidth="1" strokeLinejoin="round" />
+        <path d="M0 13h9" stroke="#fff" strokeOpacity=".8" />
+        <path d="M21 13.5 30 12M21 13.5 30 15" stroke="rgb(255 255 255 / .35)" />
+      </svg>
+      <svg viewBox="0 0 400 16" preserveAspectRatio="none" className="h-4 flex-1">
+        <defs>
+          <linearGradient id={`${id}-fade`} x1="0" x2="1">
+            <stop offset="0" stopColor="#fff" />
+            <stop offset="1" stopColor="#fff" stopOpacity="0" />
+          </linearGradient>
+          <mask id={`${id}-mask`}>
+            <rect width="400" height="16" fill={`url(#${id}-fade)`} />
+          </mask>
+        </defs>
+        <g mask={`url(#${id}-mask)`}>
+          {SPECTRUM.map((c, i) => (
+            <path key={c} d={`M0 ${7.4 + i * 0.2}L400 ${1 + i * 2.33}`} stroke={c} strokeWidth="1" vectorEffect="non-scaling-stroke" />
+          ))}
+        </g>
+      </svg>
+    </div>
   )
 }
 
@@ -514,10 +626,26 @@ async function copyText(text: string) {
   }
 }
 
-function CopyPill({ command, className = "" }: { command: string; className?: string }) {
+const COPY_ICON = (
+  <svg viewBox="0 0 16 16" className="size-3.5" aria-hidden="true">
+    <rect x="5" y="5" width="8.5" height="8.5" rx="2" fill="none" stroke="currentColor" strokeWidth="1.4" />
+    <path d="M3.5 10.5h-.5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+  </svg>
+)
+const PILL = "inline-flex h-11 items-center gap-3 rounded-full border border-border bg-card/80 pl-4 pr-1.5 font-mono text-[13px] text-foreground"
+
+function CopyPill({ command, className = "", ghost = false }: { command: string; className?: string; ghost?: boolean }) {
   const [state, setState] = React.useState<"idle" | "copied" | "failed">("idle")
   const timer = React.useRef(0)
   React.useEffect(() => () => window.clearTimeout(timer.current), [])
+  if (ghost)
+    return (
+      <span className={`${PILL} ${className}`}>
+        <span className="text-muted-foreground">$</span>
+        <span>{command}</span>
+        <span className="grid size-8 place-items-center rounded-full bg-white/[0.06] text-muted-foreground">{COPY_ICON}</span>
+      </span>
+    )
   return (
     <button
       type="button"
@@ -528,7 +656,7 @@ function CopyPill({ command, className = "" }: { command: string; className?: st
         timer.current = window.setTimeout(() => setState("idle"), 1800)
       }}
       aria-label={`Copy command: ${command}`}
-      className={`group inline-flex h-11 items-center gap-3 rounded-full border border-border bg-card/80 pl-4 pr-1.5 font-mono text-[13px] text-foreground backdrop-blur transition-colors hover:border-white/20 ${FOCUS} ${className}`}
+      className={`group ${PILL} backdrop-blur transition-colors hover:border-white/20 ${FOCUS} ${className}`}
     >
       <span className="text-muted-foreground">$</span>
       <span>{command}</span>
@@ -538,10 +666,7 @@ function CopyPill({ command, className = "" }: { command: string; className?: st
         {state === "copied" ? (
           <Check className="size-3.5" />
         ) : (
-          <svg viewBox="0 0 16 16" className="size-3.5" aria-hidden="true">
-            <rect x="5" y="5" width="8.5" height="8.5" rx="2" fill="none" stroke="currentColor" strokeWidth="1.4" />
-            <path d="M3.5 10.5h-.5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
-          </svg>
+          COPY_ICON
         )}
       </span>
       <span role="status" className="sr-only">
@@ -565,9 +690,12 @@ function SectionHead({
   center?: boolean
 }) {
   return (
-    <div className={center ? "mx-auto max-w-2xl text-center" : "max-w-2xl"}>
-      <p className="font-mono text-xs uppercase tracking-[0.2em] text-primary">{kicker}</p>
-      <h2 id={id} className="mt-4 text-[34px] font-semibold leading-[1.05] tracking-[-0.04em] text-foreground sm:text-5xl">
+    <div data-reveal="" className={center ? "mx-auto max-w-2xl text-center" : "max-w-2xl"}>
+      <p className={`flex items-center gap-3 font-mono text-xs uppercase tracking-[0.2em] text-primary ${center ? "justify-center" : ""}`}>
+        <PrismGlyph />
+        {kicker}
+      </p>
+      <h2 id={id} className="vx-split mt-4 text-[34px] font-semibold leading-[1.05] tracking-[-0.04em] text-foreground sm:text-5xl">
         {title}
       </h2>
       {body && <p className="mt-5 text-base leading-relaxed text-muted-foreground sm:text-lg">{body}</p>}
@@ -618,79 +746,238 @@ function Nav() {
   )
 }
 
-function Hero() {
-  const stats = [
-    ["p50 global", "11ms"],
-    ["edge regions", "41"],
-    ["requests / day", "2.4B"],
-    ["cold starts", "0ms"],
-  ]
-  return (
-    <section
-      id="top"
-      aria-labelledby="hero-title"
-      className="relative isolate flex min-h-[calc(100svh-64px)] flex-col overflow-hidden border-b border-border"
-    >
-      <LineWaves className="absolute inset-0 -z-20 size-full" />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 -z-10"
-        style={{
-          background:
-            "radial-gradient(ellipse 52% 44% at 50% 26%, rgb(10 10 10 / .92) 30%, rgb(10 10 10 / 0) 100%), radial-gradient(ellipse 40% 30% at 50% 78%, rgb(198 255 61 / .07), transparent 70%), linear-gradient(to bottom, rgb(10 10 10 / .6), transparent 22%)",
-        }}
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 -z-10 opacity-60"
-        style={{
-          backgroundImage:
-            "linear-gradient(to right, rgb(255 255 255 / .035) 1px, transparent 1px), linear-gradient(to bottom, rgb(255 255 255 / .035) 1px, transparent 1px)",
-          backgroundSize: "72px 72px",
-          maskImage: "radial-gradient(ellipse 70% 55% at 50% 20%, black, transparent 75%)",
-          WebkitMaskImage: "radial-gradient(ellipse 70% 55% at 50% 20%, black, transparent 75%)",
-        }}
-      />
+/* Hidden latency map, only legible through the hero lens. Equirectangular
+ * projection of the edge regions onto the hero box. */
+const MAP = { lon0: -140, lon1: 165, lat0: 68, lat1: -48, top: 0.1, span: 0.78 }
+const GEO: Record<string, [number, number, "r" | "l" | "b" | "t"]> = {
+  sfo1: [37.6, -122.4, "r"],
+  pdx1: [45.5, -122.7, "r"],
+  iad1: [38.9, -77.0, "r"],
+  yul1: [45.5, -73.6, "r"],
+  gru1: [-23.5, -46.6, "r"],
+  scl1: [-33.4, -70.7, "l"],
+  dub1: [53.3, -6.3, "l"],
+  lhr1: [51.5, -0.1, "b"],
+  fra1: [50.1, 8.6, "r"],
+  cdg1: [48.9, 2.4, "l"],
+  arn1: [59.3, 18.1, "t"],
+  cpt1: [-33.9, 18.4, "r"],
+  dxb1: [25.2, 55.3, "r"],
+  bom1: [19.1, 72.9, "b"],
+  sin1: [1.35, 103.8, "r"],
+  hnd1: [35.6, 139.8, "b"],
+  icn1: [37.5, 126.9, "t"],
+  syd1: [-33.9, 151.2, "l"],
+}
+const mapX = (lon: number, w: number) => ((lon - MAP.lon0) / (MAP.lon1 - MAP.lon0)) * w
+const mapY = (lat: number, h: number) => h * MAP.top + ((MAP.lat0 - lat) / (MAP.lat0 - MAP.lat1)) * h * MAP.span
+const fmtLat = (v: number) => `${Math.abs(v).toFixed(1)}°${v >= 0 ? "N" : "S"}`
+const fmtLon = (v: number) => `${Math.abs(v).toFixed(1)}°${v >= 0 ? "E" : "W"}`
 
+const MicroMap = React.memo(function MicroMap({ w, h }: { w: number; h: number }) {
+  const lons = Array.from({ length: 21 }, (_, i) => -135 + i * 15)
+  const lats = Array.from({ length: 8 }, (_, i) => 60 - i * 15)
+  const narrow = w < 640
+  const place = { r: "translate(7px,-50%)", l: "translate(calc(-100% - 7px),-50%)", b: "translate(-50%,7px)", t: "translate(-50%,calc(-100% - 7px))" }
+  return (
+    <div className="absolute inset-0 font-mono" style={{ fontSize: 5.5, lineHeight: "7px" }}>
+      {lons.map((lon) => (
+        <div key={lon} className={`absolute inset-y-0 w-px ${lon === 0 ? "bg-primary/25" : "bg-white/[0.08]"}`} style={{ left: mapX(lon, w) }} />
+      ))}
+      {lats.map((lat) => (
+        <div key={lat} className={`absolute inset-x-0 h-px ${lat === 0 ? "bg-primary/25" : "bg-white/[0.08]"}`} style={{ top: mapY(lat, h) }} />
+      ))}
+      {!narrow &&
+        lats.flatMap((lat) =>
+        lons
+          .filter((lon) => lon % 30 === 0)
+          .map((lon) => (
+            <span key={`${lat}:${lon}`} className="absolute whitespace-nowrap text-white/40" style={{ left: mapX(lon, w) + 2, top: mapY(lat, h) + 2 }}>
+              {Math.abs(lat)}°{lat >= 0 ? "N" : "S"} {Math.abs(lon)}°{lon >= 0 ? "E" : "W"}
+            </span>
+          )),
+      )}
+      {REGIONS.map((r) => {
+        const [lat, lon, side] = GEO[r.code]
+        const x = mapX(lon, w)
+        const y = mapY(lat, h)
+        return (
+          <React.Fragment key={r.code}>
+            <div className="absolute size-[54px] -translate-1/2 rounded-full border border-dashed border-white/[0.14]" style={{ left: x, top: y }} />
+            <div className="absolute size-[26px] -translate-1/2 rounded-full border border-primary/40" style={{ left: x, top: y }} />
+            <div className="absolute size-[4px] -translate-1/2 rounded-full bg-primary shadow-[0_0_6px_rgb(198_255_61/0.9)]" style={{ left: x, top: y }} />
+            <span className="absolute whitespace-nowrap text-white/80" style={{ left: x, top: y, transform: place[side], textAlign: side === "l" ? "right" : side === "r" ? "left" : "center" }}>
+              <span className="text-primary">{r.code}</span> · {r.p50}ms
+              {!narrow && (
+                <>
+                  <br />
+                  <span className="text-white/45">
+                    lat {lat.toFixed(1)} lon {lon.toFixed(1)}
+                  </span>
+                </>
+              )}
+            </span>
+            <span className="absolute -translate-x-1/2 text-white/30" style={{ left: x, top: y - 27 - 8, fontSize: 4.5 }}>
+              {r.p50 + 10}ms
+            </span>
+          </React.Fragment>
+        )
+      })}
+    </div>
+  )
+})
+
+const HERO_SHADE =
+  "radial-gradient(ellipse 46% 34% at 50% 29%, rgb(10 10 10 / .9) 30%, rgb(10 10 10 / 0) 100%), radial-gradient(ellipse 40% 30% at 50% 78%, rgb(198 255 61 / .07), transparent 70%), linear-gradient(to bottom, rgb(10 10 10 / .6), transparent 22%)"
+
+/** Canvas twin of HERO_SHADE, painted into the small lens canvases only. */
+function shadeHero(ctx: CanvasRenderingContext2D, W: number, H: number) {
+  const ellipse = (x: number, y: number, rx: number, ry: number, stops: [number, string][]) => {
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.scale(rx, ry)
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1)
+    stops.forEach(([o, c]) => g.addColorStop(o, c))
+    ctx.fillStyle = g
+    ctx.fillRect(-1, -1, 2, 2)
+    ctx.restore()
+  }
+  ellipse(W * 0.5, H * 0.29, W * 0.46, H * 0.34, [[0.3, "rgba(10,10,10,.9)"], [1, "rgba(10,10,10,0)"]])
+  ellipse(W * 0.5, H * 0.78, W * 0.4, H * 0.3, [[0, "rgba(198,255,61,.07)"], [0.7, "rgba(198,255,61,0)"]])
+  const top = ctx.createLinearGradient(0, 0, 0, H * 0.22)
+  top.addColorStop(0, "rgba(10,10,10,.6)")
+  top.addColorStop(1, "rgba(10,10,10,0)")
+  ctx.fillStyle = top
+  ctx.fillRect(0, 0, W, H * 0.22)
+}
+
+/** A white beam runs into the lens and leaves it as a fanned spectrum. */
+function drawBeam(ctx: CanvasRenderingContext2D, W: number, H: number, x: number, y: number) {
+  const by = H * (W < 640 ? 0.62 : 0.86)
+  ctx.save()
+  ctx.lineCap = "round"
+  if (W >= 640) {
+    // Phones skip the incoming beam: it would cut through the stacked copy.
+    const g = ctx.createLinearGradient(0, by, x, y)
+    g.addColorStop(0, "rgba(255,255,255,0)")
+    g.addColorStop(1, "rgba(255,255,255,.95)")
+    ctx.strokeStyle = g
+    ctx.beginPath()
+    ctx.moveTo(0, by)
+    ctx.lineTo(x, y)
+    ctx.lineWidth = 9
+    ctx.globalAlpha = 0.08
+    ctx.stroke()
+    ctx.lineWidth = 1.2
+    ctx.globalAlpha = 1
+    ctx.stroke()
+  }
+  ctx.globalCompositeOperation = "lighter"
+  // Refraction bends the spectrum down toward the prism base, onto the terrain.
+  const a = Math.atan2(y - by, x) + (W < 640 ? 0.5 : 0.42)
+  const L = W * 0.6
+  SPECTRUM.forEach((c, i) => {
+    const a0 = a + (i - 3.5) * 0.036
+    const a1 = a0 + 0.036
+    const g = ctx.createLinearGradient(x, y, x + Math.cos(a0) * L, y + Math.sin(a0) * L)
+    g.addColorStop(0, c + "5c")
+    g.addColorStop(0.45, c + "24")
+    g.addColorStop(1, c + "00")
+    ctx.fillStyle = g
+    ctx.beginPath()
+    ctx.moveTo(x, y)
+    ctx.lineTo(x + Math.cos(a0) * L, y + Math.sin(a0) * L)
+    ctx.lineTo(x + Math.cos(a1) * L, y + Math.sin(a1) * L)
+    ctx.closePath()
+    ctx.fill()
+  })
+  ctx.restore()
+}
+
+const HERO_GRID: React.CSSProperties = {
+  backgroundImage:
+    "linear-gradient(to right, rgb(255 255 255 / .035) 1px, transparent 1px), linear-gradient(to bottom, rgb(255 255 255 / .035) 1px, transparent 1px)",
+  backgroundSize: "72px 72px",
+  maskImage: "radial-gradient(ellipse 70% 55% at 50% 20%, black, transparent 75%)",
+  WebkitMaskImage: "radial-gradient(ellipse 70% 55% at 50% 20%, black, transparent 75%)",
+}
+
+type Tone = "main" | "red" | "cyan"
+
+function HeadlineText({ tone = "main" }: { tone?: Tone }) {
+  const main = tone === "main"
+  return (
+    <>
+      Your API,{" "}
+      <span
+        className={`font-mono tracking-[-0.08em] ${main ? "text-primary" : ""}`}
+        style={main ? { textShadow: "0 0 40px rgb(198 255 61 / .35)" } : undefined}
+      >
+        11ms
+      </span>
+      <br className="hidden sm:block" /> from everyone.
+    </>
+  )
+}
+
+const H1 = "mt-8 max-w-5xl text-[44px] font-semibold leading-[0.98] tracking-[-0.05em] text-foreground sm:text-7xl lg:text-[96px]"
+const HERO_STATS = [
+  ["p50 global", "11ms"],
+  ["edge regions", "41"],
+  ["requests / day", "2.4B"],
+  ["cold starts", "0ms"],
+]
+
+/** Hero copy + stats. `ghost` renders an inert, id-free twin for the lens. */
+function HeroContent({ ghost = false, splitRefs }: { ghost?: boolean; splitRefs?: React.RefObject<(HTMLSpanElement | null)[]> }) {
+  const A = (ghost ? "span" : "a") as React.ElementType
+  const blur = ghost ? "" : "backdrop-blur"
+  return (
+    <>
       <div className={`${CONTAINER} relative flex flex-1 flex-col items-center pt-16 text-center sm:pt-24`}>
-        <a
-          href="#latency"
-          className={`inline-flex items-center gap-2.5 rounded-full border border-border bg-card/70 py-1.5 pl-3 pr-3.5 font-mono text-[12px] text-muted-foreground backdrop-blur transition-colors hover:border-white/20 ${FOCUS}`}
+        <A
+          href={ghost ? undefined : "#latency"}
+          className={`inline-flex items-center gap-2.5 rounded-full border border-border bg-card/70 py-1.5 pl-3 pr-3.5 font-mono text-[12px] text-muted-foreground ${blur} transition-colors hover:border-white/20 ${FOCUS}`}
         >
-          <span data-anim="" className="size-1.5 rounded-full bg-primary" style={{ animation: "vx-ping 1.8s ease-out infinite" }} />
+          <span data-anim="" className="size-1.5 rounded-full bg-primary" style={ghost ? undefined : { animation: "vx-ping 1.8s ease-out infinite" }} />
           <span className="text-foreground">99.999% uptime</span>
           <span aria-hidden="true" className="h-3 w-px bg-border" />
           <span>last 90 days</span>
           <span aria-hidden="true" className="text-primary">→</span>
-        </a>
-        <h1
-          id="hero-title"
-          className="mt-8 max-w-5xl text-[44px] font-semibold leading-[0.98] tracking-[-0.05em] text-foreground sm:text-7xl lg:text-[92px]"
-        >
-          Your API,{" "}
-          <span className="font-mono text-primary tracking-[-0.08em]" style={{ textShadow: "0 0 40px rgb(198 255 61 / .35)" }}>
-            11ms
-          </span>
-          <br className="hidden sm:block" /> from everyone.
+        </A>
+        <h1 id={ghost ? undefined : "hero-title"} className={`${H1} relative isolate`}>
+          {!ghost &&
+            (["red", "cyan"] as const).map((t, i) => (
+              <span
+                key={t}
+                ref={(el) => void (splitRefs && (splitRefs.current[i] = el))}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 -z-10 select-none"
+                style={{ color: t === "red" ? "#ff2d55" : "#22d3ff", mixBlendMode: "screen", opacity: 0.85 }}
+              >
+                <HeadlineText tone={t} />
+              </span>
+            ))}
+          <HeadlineText />
         </h1>
         <p className="mt-6 max-w-xl text-base leading-relaxed text-muted-foreground sm:text-lg">
           Vector deploys functions, KV and queues to 41 edge regions from a single <span className="font-mono text-[0.92em] text-foreground">git push</span>.
           No cold starts, no regions to pick, no YAML.
         </p>
         <div className="mt-9 flex flex-col items-center gap-3 sm:flex-row">
-          <a href="#cta" className={BTN_PRIMARY}>
+          <A href={ghost ? undefined : "#cta"} className={BTN_PRIMARY}>
             Start deploying <span aria-hidden="true">→</span>
-          </a>
-          <CopyPill command="npm i @vector/sdk" />
-          <a href="#sdk" className={BTN_GHOST}>
+          </A>
+          <CopyPill command="npm i @vector/sdk" ghost={ghost} />
+          <A href={ghost ? undefined : "#sdk"} className={BTN_GHOST}>
             Read the docs
-          </a>
+          </A>
         </div>
       </div>
 
-      <div className="relative mt-16 border-t border-white/[0.07] bg-background/40 backdrop-blur-md">
+      <div className={`relative mt-16 border-t border-white/[0.07] bg-background/40 ${ghost ? "" : "backdrop-blur-md"}`}>
         <dl className={`${CONTAINER} grid grid-cols-2 sm:grid-cols-4`}>
-          {stats.map(([k, v], i) => (
+          {HERO_STATS.map(([k, v], i) => (
             <div
               key={k}
               className={`py-4 sm:py-5 ${i % 2 === 1 ? "pl-4 sm:pl-6" : "pr-4 sm:pr-6"} ${i > 0 ? "sm:border-l sm:border-white/[0.07] sm:pl-6" : ""} ${i >= 2 ? "border-t border-white/[0.07] sm:border-t-0" : ""}`}
@@ -701,6 +988,380 @@ function Hero() {
           ))}
         </dl>
       </div>
+    </>
+  )
+}
+
+const HeroGhost = React.memo(function HeroGhost({ w, h }: { w: number; h: number }) {
+  return (
+    <div className="absolute left-0 top-0 flex flex-col" style={{ width: w, height: h }}>
+      <MicroMap w={w} h={h} />
+      <HeroContent ghost />
+    </div>
+  )
+})
+
+const HERO_MAG = 1.45
+const heroLensD = (w: number) => (w < 640 ? 150 : w < 1024 ? 210 : 264)
+type LensMode = "drift" | "hover" | "drag" | "park"
+
+function Hero() {
+  const uid = React.useId().replace(/[^\w-]/g, "")
+  const sectionRef = React.useRef<HTMLElement>(null)
+  const lensRef = React.useRef<HTMLDivElement>(null)
+  const redrawRef = React.useRef<(() => void) | null>(null)
+  const readoutRef = React.useRef<HTMLDivElement>(null)
+  const canvases = React.useRef<(HTMLCanvasElement | null)[]>([])
+  const splitRefs = React.useRef<(HTMLSpanElement | null)[]>([])
+  const frameRef = React.useRef<FrameFn | null>(null)
+  const [size, setSize] = React.useState({ w: 0, h: 0 })
+  const [status, setStatus] = React.useState("")
+  const st = React.useRef({
+    x: 0, y: 0, vx: 0, vy: 0, // lens centre + velocity (px, px/s)
+    mode: "drift" as LensMode,
+    t: 0, // drift clock
+    px: 0, py: 0, pt: 0, pvx: 0, pvy: 0, // pointer + velocity
+    gx: 0, gy: 0, // grab offset while dragging
+    kx: 0, ky: 0, parkUntil: 0, focused: false,
+    ax: 0, ay: 0, born: 0, // headline aberration
+    W: 0, H: 0, dpr: 1, lastFrame: 0, init: false, label: "", labelAt: -1e4, chipW: 0, split: "",
+    src: null as HTMLCanvasElement | null,
+    watchdog: 0,
+    copyTick: 0,
+  })
+
+  React.useEffect(() => {
+    const el = sectionRef.current
+    if (!el) return
+    const measure = () => setSize({ w: el.offsetWidth, h: el.offsetHeight })
+    measure()
+    if (typeof ResizeObserver === "undefined") return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  const drift = (t: number, W: number, H: number): [number, number] => {
+    // Phones keep the lens over the headline so it never parks on the CTAs.
+    if (W < 640) return [W * (0.5 + 0.24 * Math.sin(t * 0.13 - 0.13)), H * (0.26 + 0.06 * Math.sin(t * 0.21 - 0.71))]
+    return [W * (0.5 + 0.3 * Math.sin(t * 0.115 - 0.01)), H * (0.5 + 0.16 * Math.sin(t * 0.19 - 1.33))]
+  }
+
+  const target = (): [number, number] => {
+    const s = st.current
+    const D = heroLensD(s.W)
+    let x: number
+    let y: number
+    if (s.mode === "drag") [x, y] = [s.px + s.gx, s.py + s.gy]
+    else if (s.mode === "hover") [x, y] = [s.px, s.py]
+    else if (s.mode === "park") [x, y] = [s.kx, s.ky]
+    else [x, y] = drift(s.t, s.W, s.H)
+    return [clamp(x, D * 0.35, s.W - D * 0.35), clamp(y, D * 0.35, s.H - D * 0.35)]
+  }
+
+  /** Runs inside a terrain frame, right after the waves are drawn. */
+  const paint = (ctx: CanvasRenderingContext2D) => {
+    const s = st.current
+    const el = lensRef.current
+    if (!el || !s.W) return
+    const D = heroLensD(s.W)
+    const speed = Math.hypot(s.vx, s.vy) / 420
+    const spread = placeLens(el, {
+      cx: s.x, cy: s.y, w: D, h: D, speed, mag: HERO_MAG, dispersion: 0.6,
+      angle: speed > 0.05 ? Math.atan2(s.vy, s.vx) : 0,
+    })
+    // Terrain: copy the frame that was just drawn into each channel's lens canvas.
+    const src = s.src
+    // The terrain drifts slowly, so the lens copy refreshes every other frame unless the glass is moving fast.
+    s.copyTick = (s.copyTick + 1) % 2
+    if (src && (s.copyTick === 0 || speed > 0.3)) {
+      const ld = Math.min(2, s.dpr)
+      const px = Math.round(D * ld)
+      canvases.current.forEach((c, i) => {
+        if (!c) return
+        if (c.width !== px) c.width = c.height = px
+        const ctx = c.getContext("2d")
+        if (!ctx) return
+        const k = HERO_MAG * (1 + (i - 1) * spread)
+        const sw = D / k
+        ctx.setTransform(1, 0, 0, 1, 0, 0)
+        ctx.fillStyle = BG
+        ctx.fillRect(0, 0, px, px)
+        ctx.drawImage(src, (s.x - sw / 2) * s.dpr, (s.y - sw / 2) * s.dpr, sw * s.dpr, sw * s.dpr, 0, 0, px, px)
+        // Hero coordinates → lens pixels, then the same shading the page gets from CSS.
+        const u = (px / D) * k
+        ctx.setTransform(u, 0, 0, u, px / 2 - s.x * u, px / 2 - s.y * u)
+        shadeHero(ctx, s.W, s.H)
+        // Keep only this canvas's colour channel; the three canvases screen back together.
+        ctx.setTransform(1, 0, 0, 1, 0, 0)
+        ctx.globalCompositeOperation = "multiply"
+        ctx.fillStyle = CHANNEL_TINT[i]
+        ctx.fillRect(0, 0, px, px)
+        ctx.globalCompositeOperation = "source-over"
+      })
+    }
+    // Drawn after the copy so the beam stops at the glass instead of being magnified.
+    ctx.setTransform(s.dpr, 0, 0, s.dpr, 0, 0)
+    drawBeam(ctx, s.W, s.H, s.x, s.y)
+    // Readout chip: lens coordinates + nearest edge region.
+    const chip = readoutRef.current
+    if (chip) {
+      const lon = MAP.lon0 + (s.x / s.W) * (MAP.lon1 - MAP.lon0)
+      const lat = MAP.lat0 - ((s.y - s.H * MAP.top) / (s.H * MAP.span)) * (MAP.lat0 - MAP.lat1)
+      let best = REGIONS[0]
+      let bd = Infinity
+      for (const r of REGIONS) {
+        const [la, lo] = GEO[r.code]
+        const d = (mapX(lo, s.W) - s.x) ** 2 + (mapY(la, s.H) - s.y) ** 2
+        if (d < bd) [bd, best] = [d, r]
+      }
+      const label = `${fmtLat(lat)} ${fmtLon(lon)}|${best.code}|${best.p50}ms`
+      // Text changes repaint the chip, so refresh it a few times a second at most.
+      if (label !== s.label && s.lastFrame - s.labelAt > 220) {
+        s.labelAt = s.lastFrame
+        s.label = label
+        const [coord, code, ms] = label.split("|")
+        const spans = chip.querySelectorAll("span[data-v]")
+        spans[0].textContent = coord
+        spans[1].textContent = code
+        spans[2].textContent = ms
+        s.chipW = chip.offsetWidth // layout read only when the text changes
+      }
+      // Hang the chip off the lower-right rim (lower-left near the right edge).
+      const right = s.x + D * 0.36 + s.chipW < s.W - 8
+      const top = Math.min(s.y + D * 0.4, s.H - 34)
+      chip.style.transform = `translate(${right ? s.x + D * 0.36 : s.x - D * 0.36 - s.chipW}px, ${top}px)`
+    }
+  }
+
+  const snap = () => {
+    const s = st.current
+    ;[s.x, s.y] = target()
+    s.vx = s.vy = 0
+    // Only force a terrain frame when the loop is not painting (reduced motion or stalled frames);
+    // a synchronous canvas draw during React's layout pass sends Chrome down a much slower path.
+    if (reducedMotion() || performance.now() - s.lastFrame > 100) redrawRef.current?.()
+  }
+
+  // Keep the lens honest when frames stall (hidden tab, throttled iframe) or motion is reduced.
+  const kick = () => {
+    const s = st.current
+    if (reducedMotion()) return snap()
+    window.clearTimeout(s.watchdog)
+    s.watchdog = window.setTimeout(() => {
+      if (performance.now() - s.lastFrame > 100) snap()
+    }, 500)
+  }
+
+  frameRef.current = (ctx, W, H, dpr, dt) => {
+    const s = st.current
+    s.src = ctx.canvas
+    s.W = W
+    s.H = H
+    s.dpr = dpr
+    s.lastFrame = performance.now()
+    if (!s.init) {
+      s.init = true
+      s.t = 4.6
+      s.born = reducedMotion() ? -1e4 : s.lastFrame
+      ;[s.x, s.y] = target()
+    }
+    if (dt > 0) {
+      s.t += dt
+      if (s.mode === "park" && !s.focused && s.lastFrame > s.parkUntil) s.mode = "drift"
+      const [tx, ty] = target()
+      const h = Math.min(dt, 1 / 30)
+      s.vx += (STIFFNESS * (tx - s.x) - DAMPING * s.vx) * h
+      s.vy += (STIFFNESS * (ty - s.y) - DAMPING * s.vy) * h
+      s.x += s.vx * h
+      s.y += s.vy * h
+      // Headline aberration: splits with pointer speed, settles crisp.
+      const decay = Math.exp(-dt * 5)
+      s.pvx *= decay
+      s.pvy *= decay
+      const intro = Math.max(0, 1 - (s.lastFrame - s.born) / 1600)
+      const e = intro * intro * 8
+      const ax = clamp(s.pvx * 0.004, -7, 7) + e
+      const ay = clamp(s.pvy * 0.003, -4, 4)
+      s.ax += (ax - s.ax) * Math.min(1, dt * 12)
+      s.ay += (ay - s.ay) * Math.min(1, dt * 12)
+      const [red, cyan] = splitRefs.current
+      if (Math.abs(s.ax) + Math.abs(s.ay) < 0.08) s.ax = s.ay = 0
+      const split = `${s.ax.toFixed(2)}px, ${s.ay.toFixed(2)}px`
+      if (split !== s.split) {
+        s.split = split
+        if (red) red.style.transform = `translate(${split})`
+        if (cyan) cyan.style.transform = `translate(${(-s.ax).toFixed(2)}px, ${(-s.ay).toFixed(2)}px)`
+      }
+    }
+    paint(ctx)
+  }
+
+  // The lens mounts after the first terrain frame; place it as soon as it exists.
+  useIsoLayoutEffect(() => {
+    if (st.current.init) snap()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [size])
+
+  const local = (e: React.PointerEvent) => {
+    const r = sectionRef.current!.getBoundingClientRect()
+    return [e.clientX - r.left, e.clientY - r.top] as const
+  }
+
+  const onPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const s = st.current
+    const [x, y] = local(e)
+    const now = performance.now()
+    const dt = Math.max(0.008, (now - s.pt) / 1000)
+    if (now - s.pt < 120) {
+      s.pvx = s.pvx * 0.5 + ((x - s.px) / dt) * 0.5
+      s.pvy = s.pvy * 0.5 + ((y - s.py) / dt) * 0.5
+    }
+    s.px = x
+    s.py = y
+    s.pt = now
+    if (s.mode === "drag") kick()
+    else if (e.pointerType === "mouse" && !reducedMotion()) {
+      s.mode = "hover"
+      kick()
+    }
+  }
+
+  const onPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0 || (e.target as Element).closest("a,button,input")) return
+    const s = st.current
+    const [x, y] = local(e)
+    if (Math.hypot(x - s.x, y - s.y) > heroLensD(s.W) / 2) return
+    e.preventDefault()
+    e.currentTarget.setPointerCapture(e.pointerId)
+    Object.assign(s, { mode: "drag", px: x, py: y, gx: s.x - x, gy: s.y - y })
+    lensRef.current?.style.setProperty("scale", "1.12")
+    lensRef.current?.focus({ preventScroll: true })
+    kick()
+  }
+
+  const endDrag = (e: React.PointerEvent<HTMLElement>) => {
+    const s = st.current
+    if (s.mode !== "drag") return
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
+    lensRef.current?.style.setProperty("scale", "1")
+    ;[s.kx, s.ky] = target()
+    s.mode = e.pointerType === "mouse" ? "hover" : "park"
+    s.parkUntil = performance.now() + 3500
+    kick()
+  }
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const s = st.current
+    const step = e.shiftKey ? 72 : 24
+    const d: Record<string, [number, number]> = {
+      ArrowLeft: [-step, 0],
+      ArrowRight: [step, 0],
+      ArrowUp: [0, -step],
+      ArrowDown: [0, step],
+    }
+    if (e.key === "Escape") {
+      s.mode = "drift"
+      return kick()
+    }
+    if (!(e.key in d) && e.key !== "Home") return
+    e.preventDefault()
+    const [bx, by] = s.mode === "park" ? [s.kx, s.ky] : [s.x, s.y]
+    const [dx, dy] = d[e.key] ?? [s.W / 2 - bx, s.H * 0.45 - by]
+    s.mode = "park"
+    ;[s.kx, s.ky] = [bx + dx, by + dy]
+    ;[s.kx, s.ky] = target()
+    kick()
+    const lon = MAP.lon0 + (s.kx / s.W) * (MAP.lon1 - MAP.lon0)
+    const lat = MAP.lat0 - ((s.ky - s.H * MAP.top) / (s.H * MAP.span)) * (MAP.lat0 - MAP.lat1)
+    setStatus(`Lens at ${fmtLat(lat)}, ${fmtLon(lon)}.`)
+  }
+
+  const D = heroLensD(size.w)
+
+  return (
+    <section
+      ref={sectionRef}
+      id="top"
+      aria-labelledby="hero-title"
+      className="relative isolate flex min-h-[calc(100svh-64px)] flex-col overflow-hidden border-b border-border"
+      onPointerMove={onPointerMove}
+      onPointerDown={onPointerDown}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      onPointerLeave={() => {
+        const s = st.current
+        if (s.mode === "hover") s.mode = "drift"
+      }}
+    >
+      <LineWaves className="absolute inset-0 -z-20 size-full" onFrame={frameRef} redraw={redrawRef} />
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10" style={{ background: HERO_SHADE }} />
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 opacity-60" style={HERO_GRID} />
+
+      <HeroContent splitRefs={splitRefs} />
+
+      <ChannelFilters uid={uid} />
+      {size.w > 0 && (
+        <>
+          <div
+            ref={lensRef}
+            role="group"
+            tabIndex={0}
+            aria-roledescription="movable lens"
+            aria-label="Prism lens over the edge latency map. Arrow keys move it, Shift moves faster, Escape lets it drift."
+            aria-describedby={`${uid}-lens-status`}
+            onKeyDown={onKeyDown}
+            onFocus={() => void (st.current.focused = true)}
+            onBlur={() => {
+              const s = st.current
+              s.focused = false
+              s.parkUntil = performance.now() + 2500
+            }}
+            className="pointer-events-none absolute left-0 top-0 z-20 touch-none rounded-full outline-none will-change-transform focus-visible:outline-2 focus-visible:outline-offset-[6px] focus-visible:outline-ring pointer-coarse:pointer-events-auto"
+            style={{ width: D, height: D, transition: PRESS }}
+          >
+            <div className={`relative size-full rounded-full will-change-transform ${LENS_SHADOW} shadow-[0_40px_80px_-24px_rgb(0_0_0/0.85),0_0_60px_-10px_rgb(198_255_61/0.18)]`}>
+              <div className="absolute inset-0 overflow-hidden rounded-full bg-black" style={{ isolation: "isolate" }}>
+                {/* Terrain channels are separated in canvas, so per-frame redraws never re-run the SVG filters. */}
+                {CHANNELS.map((c, i) => (
+                  <canvas
+                    key={c}
+                    ref={(el) => void (canvases.current[i] = el)}
+                    className="absolute inset-0 size-full"
+                    style={{ mixBlendMode: "screen" }}
+                  />
+                ))}
+                {/* Text channels: an opaque black copy multiplied by a pure channel colour. Unlike an SVG
+                    filter, blending keeps the copy's raster cached while the lens moves. */}
+                {CHANNELS.map((c, i) => (
+                  <div key={c} className="absolute inset-0 overflow-hidden" style={{ isolation: "isolate", mixBlendMode: "screen" }}>
+                    <div data-prism-layer="" className="absolute left-0 top-0 bg-black will-change-transform" style={{ width: size.w, height: size.h }}>
+                      <HeroGhost w={size.w} h={size.h} />
+                    </div>
+                    <div className="absolute inset-0" style={{ background: CHANNEL_TINT[i], mixBlendMode: "multiply" }} />
+                  </div>
+                ))}
+              </div>
+              <div className="absolute inset-0 rounded-full" style={HIGHLIGHT} />
+              <div data-anim="" className="vx-caustic-in absolute inset-0 rounded-full" />
+              <div data-anim="" className="vx-caustic absolute -inset-[3px] rounded-full" />
+            </div>
+          </div>
+          <div
+            ref={readoutRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute left-0 top-0 z-20 hidden items-center gap-2 whitespace-nowrap will-change-transform sm:flex rounded-full border border-white/10 bg-[#0c0c0c]/90 px-2.5 py-1 font-mono text-[10px] text-muted-foreground"
+          >
+            <span data-v="" className="tabular-nums" />
+            <span className="h-2.5 w-px bg-white/15" />
+            <span data-v="" className="text-primary" />
+            <span data-v="" className="tabular-nums text-foreground" />
+          </div>
+        </>
+      )}
+      <p id={`${uid}-lens-status`} role="status" className="sr-only">
+        {status}
+      </p>
     </section>
   )
 }
@@ -716,7 +1377,8 @@ function Logos() {
   ]
   return (
     <section aria-label="Customers" className="border-b border-border">
-      <div className={`${CONTAINER} py-12`}>
+      <SpectrumRule className="-mt-[13px] mx-auto w-full max-w-6xl px-5 sm:px-8" />
+      <div data-reveal="" className={`${CONTAINER} py-12`}>
         <p className="text-center font-mono text-[11px] uppercase tracking-[0.2em] text-muted-foreground">
           Serving 2.4 billion requests a day for teams at
         </p>
@@ -1002,7 +1664,7 @@ function CodeSamples() {
             }
             body="Typed SDKs for TypeScript, Python and Go, generated from the same OpenAPI spec as the REST API. Deploy, configure and observe from the language you already ship."
           />
-          <ul className="mt-8 space-y-3 text-[15px] text-foreground/85">
+          <ul data-reveal="" style={delay(120)} className="mt-8 space-y-3 text-[15px] text-foreground/85">
             {["Idempotent deploys with automatic rollback", "Streaming responses and WebSockets at the edge", "First-party types for every endpoint and event"].map((t) => (
               <li key={t} className="flex items-start gap-3">
                 <span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full bg-primary/15 text-primary">
@@ -1017,7 +1679,7 @@ function CodeSamples() {
           </p>
         </div>
 
-        <div className={`${PLATE} relative min-w-0 overflow-hidden`}>
+        <div data-plate="" data-reveal="" style={delay(160)} className={`${PLATE} relative min-w-0 overflow-hidden`}>
           <ChannelFilters uid={uid} />
           <div className="flex items-center justify-between gap-3 border-b border-border pr-4">
             <div
@@ -1154,7 +1816,7 @@ function Terminal({ authorized }: { authorized: boolean }) {
   const rise = { animation: "vx-rise 380ms cubic-bezier(.2,.8,.2,1) both" }
 
   return (
-    <div ref={ref} className={`${PLATE} flex min-h-[380px] min-w-0 flex-col overflow-hidden`}>
+    <div ref={ref} data-plate="" className={`${PLATE} flex min-h-[380px] min-w-0 flex-col overflow-hidden`}>
       <div className="flex items-center gap-2 border-b border-border px-4 py-3">
         <span className="size-2.5 rounded-full bg-white/15" />
         <span className="size-2.5 rounded-full bg-white/15" />
@@ -1390,7 +2052,7 @@ function DeviceCode({ onAuthorized }: { onAuthorized: (ok: boolean) => void }) {
   }
 
   return (
-    <div className={`${PLATE} flex min-h-[380px] min-w-0 flex-col p-5 sm:p-8`}>
+    <div data-plate="" className={`${PLATE} flex min-h-[380px] min-w-0 flex-col p-5 sm:p-8`}>
       <div className="flex items-start justify-between gap-4">
         <div>
           <p className={LABEL}>Device authorization</p>
@@ -1513,7 +2175,7 @@ function DeviceAuth() {
           }
           body="vector login uses the OAuth device flow: no copied tokens, no secrets in shell history. Approve once and every deploy is attributed and auditable."
         />
-        <div className="mt-14 grid gap-6 lg:grid-cols-2">
+        <div data-reveal="" style={delay(120)} className="mt-14 grid gap-6 lg:grid-cols-2">
           <Terminal authorized={authorized} />
           <DeviceCode onAuthorized={setAuthorized} />
         </div>
@@ -1704,7 +2366,7 @@ function Latency() {
           </p>
         </div>
 
-        <div className={`${PLATE} mt-12 p-5 sm:p-8`}>
+        <div data-plate="" data-reveal="" style={delay(120)} className={`${PLATE} mt-12 p-5 sm:p-8`}>
           <div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-end">
             <div>
               <p className={LABEL}>Global latency · p50 · 24h</p>
@@ -1764,7 +2426,7 @@ function Latency() {
             {width > 0 && (
               <>
                 <LatencyScene width={width} active={index} />
-                <Lens lensRef={lensRef} uid={uid} sceneW={width} sceneH={L_H} pressed={dragging}>
+                <Lens lensRef={lensRef} uid={uid} sceneW={width} sceneH={L_H} pressed={dragging} ring>
                   <LatencyScene width={width} active={index} detail />
                 </Lens>
                 <div
@@ -1911,8 +2573,8 @@ function Features() {
           body="Four primitives that compose cleanly, share one permission model and bill on one line item."
         />
         <div className="mt-14 grid gap-5 md:grid-cols-2">
-          {cards.map((c) => (
-            <article key={c.k} className={`${PLATE} flex flex-col p-6 sm:p-8`}>
+          {cards.map((c, i) => (
+            <article key={c.k} data-plate="" data-reveal="" style={delay(80 + (i % 2) * 110)} className={`${PLATE} flex flex-col p-6 sm:p-8`}>
               <div className="flex items-start justify-between gap-4">
                 <p className={LABEL}>
                   {c.k} · {c.name}
@@ -1944,13 +2606,16 @@ function Metrics() {
   ]
   return (
     <section aria-label="Vector by the numbers" className="border-b border-border">
+      <SpectrumRule className="-mt-[13px] mx-auto w-full max-w-6xl px-5 sm:px-8" />
       <dl className={`${CONTAINER} grid grid-cols-2 lg:grid-cols-4`}>
         {m.map(([v, k], i) => (
           <div
             key={k}
+            data-reveal=""
+            style={delay(i * 90)}
             className={`py-10 sm:py-14 ${i % 2 === 1 ? "border-l border-border pl-5 sm:pl-8" : "pr-5 sm:pr-8"} ${i >= 2 ? "border-t border-border lg:border-t-0" : ""} ${i === 2 ? "lg:border-l lg:pl-8" : ""}`}
           >
-            <dd className="font-mono text-[34px] font-semibold tabular-nums leading-none tracking-[-0.05em] text-foreground sm:text-5xl">{v}</dd>
+            <dd className="vx-split font-mono text-[34px] font-semibold tabular-nums leading-none tracking-[-0.05em] text-foreground sm:text-5xl">{v}</dd>
             <dt className="mt-3 text-sm text-muted-foreground">{k}</dt>
           </div>
         ))}
@@ -1998,10 +2663,12 @@ function Pricing() {
           body="Every plan deploys to all 41 regions. No egress fees, no per-region pricing, no surprises."
         />
         <div className="mt-14 grid gap-5 lg:grid-cols-3">
-          {plans.map((p) => (
+          {plans.map((p, i) => (
             <article
               key={p.name}
-              className={`${PLATE} relative flex flex-col p-7 sm:p-8 ${p.featured ? "border-primary/40 shadow-[0_0_0_1px_rgb(198_255_61/0.15),0_30px_80px_-30px_rgb(198_255_61/0.25)]" : ""}`}
+              data-plate={p.featured ? "featured" : ""}
+              data-reveal=""
+              style={delay(80 + i * 110)} className={`${PLATE} relative flex flex-col p-7 sm:p-8 ${p.featured ? "border-primary/40 shadow-[0_0_0_1px_rgb(198_255_61/0.15),0_30px_80px_-30px_rgb(198_255_61/0.25)]" : ""}`}
             >
               {p.featured && (
                 <span className="absolute right-6 top-6 rounded-full bg-primary px-2.5 py-1 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-primary-foreground">
@@ -2040,7 +2707,7 @@ function Testimonial() {
         <h2 id="quote-title" className="sr-only">
           Customer story
         </h2>
-        <figure className={`${PLATE} relative overflow-hidden p-7 sm:p-12`}>
+        <figure data-plate="" data-reveal="" className={`${PLATE} relative overflow-hidden p-7 sm:p-12`}>
           <div aria-hidden="true" className="pointer-events-none absolute -right-24 -top-24 size-72 rounded-full bg-primary/10 blur-3xl" />
           <p className={LABEL}>Case study · Northwind</p>
           <blockquote className="mt-6 max-w-4xl text-[24px] font-medium leading-[1.3] tracking-[-0.025em] text-foreground sm:text-[34px]">
@@ -2076,11 +2743,56 @@ function Testimonial() {
   )
 }
 
+/** Large glass prism: a white beam enters from the left and fans into a spectrum. */
+function PrismBurst({ className = "" }: { className?: string }) {
+  const id = React.useId().replace(/[^\w-]/g, "")
+  const ex = 636
+  const ey = 97
+  return (
+    <svg viewBox="0 0 1200 200" preserveAspectRatio="xMidYMid slice" aria-hidden="true" className={`pointer-events-none ${className}`}>
+      <defs>
+        <linearGradient id={`${id}-beam`} x1="0" x2="566" y1="0" y2="0" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#fff" stopOpacity="0" />
+          <stop offset="1" stopColor="#fff" />
+        </linearGradient>
+        <linearGradient id={`${id}-glass`} x1="0" x2="0" y1="0" y2="1">
+          <stop offset="0" stopColor="#fff" stopOpacity=".16" />
+          <stop offset="1" stopColor="#fff" stopOpacity=".03" />
+        </linearGradient>
+        <linearGradient id={`${id}-fade`} x1={ex} x2="1200" y1="0" y2="0" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#fff" />
+          <stop offset=".55" stopColor="#fff" stopOpacity=".55" />
+          <stop offset="1" stopColor="#fff" stopOpacity="0" />
+        </linearGradient>
+        <mask id={`${id}-mask`}>
+          <rect x={ex} width={1200 - ex} height="200" fill={`url(#${id}-fade)`} />
+        </mask>
+        <radialGradient id={`${id}-glow`}>
+          <stop offset="0" stopColor="#fff" stopOpacity=".2" />
+          <stop offset="1" stopColor="#fff" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      <path d={`M0 112 L566 96`} stroke={`url(#${id}-beam)`} strokeWidth="8" strokeOpacity=".12" strokeLinecap="round" />
+      <path d={`M0 112 L566 96`} stroke={`url(#${id}-beam)`} strokeWidth="1.4" strokeLinecap="round" />
+      <g mask={`url(#${id}-mask)`} style={{ mixBlendMode: "screen" }}>
+        {SPECTRUM.map((c, i) => (
+          <path key={c} d={`M${ex} ${ey} L1200 ${112 + i * 15} L1200 ${127 + i * 15}Z`} fill={c} fillOpacity=".55" />
+        ))}
+      </g>
+      <circle cx={ex} cy={ey} r="34" fill={`url(#${id}-glow)`} />
+      <path d="M600 26 528 162h144Z" fill={`url(#${id}-glass)`} stroke="rgb(255 255 255 / .6)" strokeWidth="1.2" strokeLinejoin="round" />
+      <path d="M566 96 636 97" stroke="#fff" strokeOpacity=".55" strokeWidth="1.4" />
+      <path d="M598 34 535 155" stroke="#fff" strokeOpacity=".35" strokeWidth="1" />
+    </svg>
+  )
+}
+
 function CTA() {
   return (
     <section id="cta" aria-labelledby="cta-title" className="border-b border-border">
       <div className={`${CONTAINER} py-24 sm:py-32`}>
-        <div className={`${PLATE} relative isolate overflow-hidden px-6 py-16 text-center sm:px-12 sm:py-24`}>
+        <div data-plate="" data-reveal="" className={`${PLATE} relative isolate overflow-hidden px-6 pb-16 pt-40 text-center sm:px-12 sm:pb-24 sm:pt-52`}>
+          <PrismBurst className="absolute inset-x-0 top-4 h-[150px] w-full sm:top-6 sm:h-[200px]" />
           <LineWaves className="absolute inset-0 -z-10 size-full opacity-90" lines={40} horizon={0.36} amplitude={1.1} band={0.5} speed={0.8} />
           <div
             aria-hidden="true"
@@ -2088,7 +2800,7 @@ function CTA() {
             style={{ background: "radial-gradient(ellipse 55% 55% at 50% 40%, rgb(10 10 10 / .9) 25%, transparent 100%)" }}
           />
           <p className="font-mono text-xs uppercase tracking-[0.2em] text-primary">Get started</p>
-          <h2 id="cta-title" className="mx-auto mt-5 max-w-3xl text-4xl font-semibold leading-[1.02] tracking-[-0.045em] text-foreground sm:text-6xl">
+          <h2 id="cta-title" className="vx-split mx-auto mt-5 max-w-3xl text-4xl font-semibold leading-[1.02] tracking-[-0.045em] text-foreground sm:text-6xl">
             Deploy your first function in 60 seconds.
           </h2>
           <p className="mx-auto mt-5 max-w-lg text-base text-muted-foreground sm:text-lg">
@@ -2152,8 +2864,46 @@ function Footer() {
 /* ------------------------------------------------------------------ */
 
 export function Vector() {
+  const rootRef = React.useRef<HTMLDivElement>(null)
+
+  // Scroll reveals: sections slide in and their headings settle from a chromatic split.
+  React.useEffect(() => {
+    const els = rootRef.current?.querySelectorAll<HTMLElement>("[data-reveal]") ?? []
+    const show = (el: Element) => el.setAttribute("data-shown", "")
+    if (reducedMotion() || typeof IntersectionObserver === "undefined") return void els.forEach(show)
+    const io = new IntersectionObserver(
+      (entries) =>
+        entries.forEach((e) => {
+          if (!e.isIntersecting) return
+          show(e.target)
+          io.unobserve(e.target)
+        }),
+      { rootMargin: "0px 0px -10% 0px", threshold: 0.06 },
+    )
+    els.forEach((el) => io.observe(el))
+    return () => io.disconnect()
+  }, [])
+
+  // Glass plates: one delegated listener feeds the specular highlight + spectral rim.
+  const onPointerMove = (e: React.PointerEvent) => {
+    if (e.pointerType !== "mouse") return
+    const el = (e.target as Element).closest?.<HTMLElement>("[data-plate]")
+    if (!el) return
+    const r = el.getBoundingClientRect()
+    const x = e.clientX - r.left
+    const y = e.clientY - r.top
+    el.style.setProperty("--mx", `${x.toFixed(0)}px`)
+    el.style.setProperty("--my", `${y.toFixed(0)}px`)
+    el.style.setProperty("--ma", `${((Math.atan2(y - r.height / 2, x - r.width / 2) * 180) / Math.PI + 90).toFixed(0)}deg`)
+  }
+
   return (
-    <div style={THEME} className="relative min-h-screen overflow-x-clip bg-background text-foreground antialiased selection:bg-primary/30">
+    <div
+      ref={rootRef}
+      style={THEME}
+      onPointerMove={onPointerMove}
+      className="relative min-h-screen overflow-x-clip bg-background text-foreground antialiased selection:bg-primary/30"
+    >
       <style>{STYLES}</style>
       <a
         href="#main"

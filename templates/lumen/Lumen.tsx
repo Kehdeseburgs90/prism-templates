@@ -3,16 +3,31 @@
 /**
  * Lumen — landing page template for an AI research copilot (dark, Prism style).
  *
- * Sections: sticky glass nav · hero (aurora, serif-italic headline, invite-code
- * slots, secondary CTA, trust line, product preview) · logo strip · feature
- * grid · Prism reading-lens showcase · how it works (3 steps) · pricing (3
- * tiers + Prism billing toggle) · testimonial · FAQ (disclosures) · final CTA
- * (second aurora) · footer.
+ * Sections: sticky glass nav (spectral prism logo) · hero (aurora, Prism hero
+ * lens over the headline, chromatic headline, invite-code slots, secondary
+ * CTA, trust line, product preview) · logo strip · feature grid · Prism
+ * reading-lens showcase · how it works (beam → prism → spectrum ornament, 3
+ * steps) · pricing (3 tiers + Prism billing toggle) · testimonial · FAQ
+ * (disclosures) · final CTA (second aurora) · footer.
  *
  * Effects (all written inline, only `react` is imported):
  * - Aurora: WebGL2 fragment shader of noise-driven violet → teal → pink light
  *   curtains (inspired by React Bits "Aurora"). Pauses off-screen / hidden tab,
  *   renders one static frame for reduced motion, CSS gradient fallback.
+ * - Prism hero lens: a large glass lens drifts on a slow Lissajous path over
+ *   the headline, spring-follows the pointer, can be dragged or driven with
+ *   the arrow keys (WAI-ARIA slider over the four headline words). It
+ *   magnifies the aurora (copied from the WebGL canvas every frame into three
+ *   per-channel canvases) and the headline (rendered three times behind
+ *   feColorMatrix R/G/B filters, screen-blended over black) with RGB
+ *   dispersion, and reveals citation footnotes printed under each word that
+ *   are only legible through the glass. Spectral caustic rim, rAF watchdog.
+ * - Chromatic headline: red / cyan offset copies of the headline split with
+ *   pointer and scroll velocity, then settle crisp.
+ * - Spectral light: a white beam enters a glass prism and fans into a soft
+ *   spectrum (logo mark + "How it works" ornament).
+ * - Glass plates: pointer-following specular highlight and a conic spectral
+ *   rim on hover. Scroll reveals with a brief chromatic split.
  * - Code Slots: six-slot invite code driven by one real input (inspired by
  *   React Bits "Code Slots"): digits drop in with a springy roll, blinking
  *   caret, paste, Backspace/Delete/arrows/Home/End, shake on a wrong code,
@@ -81,6 +96,19 @@ const KEYFRAMES = `
 @keyframes lm-roll{0%{transform:translateY(55%);opacity:0;filter:blur(3px)}100%{transform:none;opacity:1;filter:none}}
 @keyframes lm-rise{0%{transform:translateY(16px);opacity:0}100%{transform:none;opacity:1}}
 @keyframes lm-pulse{0%,100%{opacity:.55}50%{opacity:1}}
+@keyframes lm-spin{to{transform:rotate(1turn)}}
+@keyframes lm-spin-r{to{transform:rotate(-1turn)}}
+@keyframes lm-beam{0%{stroke-dashoffset:700}100%{stroke-dashoffset:-500}}
+@keyframes lm-band{0%,100%{opacity:.62}50%{opacity:1}}
+.lm-plate{position:relative}
+.lm-plate::before{content:"";position:absolute;inset:0;z-index:0;border-radius:inherit;pointer-events:none;opacity:0;transition:opacity .5s ease;background:radial-gradient(380px circle at var(--mx,50%) var(--my,0%),rgb(255 255 255/.07),transparent 60%),radial-gradient(160px circle at var(--mx,50%) var(--my,0%),rgb(167 156 255/.12),transparent 70%)}
+.lm-plate::after{content:"";position:absolute;inset:0;z-index:2;border-radius:inherit;padding:1.5px;pointer-events:none;opacity:0;transition:opacity .5s ease;background:conic-gradient(from var(--ma,0deg) at var(--mx,50%) var(--my,50%),#ff4d6d,#ff9a3c,#ffe066,#5dff9b,#3fd5ff,#7d6bff,#ff5fd2,#ff4d6d);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
+.lm-plate:hover::before,.lm-plate:focus-within::before{opacity:1}
+.lm-plate:hover::after{opacity:.75}
+.lm-rim::after{opacity:.55}
+[data-reveal=on] [data-rv]{opacity:0;transform:translateY(34px);text-shadow:-7px 0 rgb(255 61 127/.6),7px 0 rgb(46 230 255/.6);transition:opacity .9s cubic-bezier(.22,1,.36,1) var(--d,0ms),transform 1.05s cubic-bezier(.22,1,.36,1) var(--d,0ms),text-shadow 1.1s cubic-bezier(.22,1,.36,1) calc(var(--d,0ms) + 140ms),border-color .3s ease}
+[data-reveal=on] [data-rv].lm-in{opacity:1;transform:none;text-shadow:0 0 rgb(255 61 127/0),0 0 rgb(46 230 255/0)}
+@media (prefers-reduced-motion: reduce){[data-rv]{opacity:1!important;transform:none!important;text-shadow:none!important;transition:none!important}}
 @media (prefers-reduced-motion: reduce){.lm-anim,.lm-anim *{animation-duration:1ms!important;animation-delay:0ms!important;animation-iteration-count:1!important}}
 `
 
@@ -249,13 +277,22 @@ function Aurora({
   colors = AURORA_COLORS,
   gain = 1.6,
   seed = 0,
+  exposeRef,
+  preserve = false,
+  scale = 0.6,
 }: {
   className?: string
   colors?: [string, string, string]
   gain?: number
   seed?: number
+  /** Receives the live canvas so a lens can sample it. */
+  exposeRef?: React.RefObject<HTMLCanvasElement | null>
+  /** Keep the drawing buffer so other code can drawImage() from it at any time. */
+  preserve?: boolean
+  /** Internal resolution relative to the (capped) device pixel ratio. */
+  scale?: number
 }) {
-  const canvasRef = React.useRef<HTMLCanvasElement>(null)
+  const canvasRef = React.useRef<HTMLCanvasElement | null>(null)
   const [failed, setFailed] = React.useState(false)
   const reduce = usePrefersReducedMotion()
 
@@ -264,7 +301,12 @@ function Aurora({
     if (!canvas) return
     let gl: WebGL2RenderingContext | null = null
     try {
-      gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false })
+      gl = canvas.getContext("webgl2", {
+        alpha: true,
+        premultipliedAlpha: true,
+        antialias: false,
+        preserveDrawingBuffer: preserve,
+      })
     } catch {
       gl = null
     }
@@ -325,7 +367,7 @@ function Aurora({
     }
     const resize = () => {
       // The aurora is soft, so render below device resolution (DPR capped at 2).
-      const dpr = Math.min(window.devicePixelRatio || 1, 2) * 0.6
+      const dpr = Math.min(window.devicePixelRatio || 1, 2) * scale
       const w = Math.max(1, Math.round(canvas.clientWidth * dpr))
       const h = Math.max(1, Math.round(canvas.clientHeight * dpr))
       if (canvas.width !== w || canvas.height !== h) {
@@ -364,7 +406,7 @@ function Aurora({
       gl?.deleteShader(vs)
       gl?.deleteShader(fs)
     }
-  }, [reduce, colors, gain, seed])
+  }, [reduce, colors, gain, seed, preserve, scale])
 
   return (
     <div aria-hidden="true" className={`pointer-events-none absolute ${className}`}>
@@ -380,7 +422,15 @@ function Aurora({
           ].join(", "),
         }}
       />
-      {!failed && <canvas ref={canvasRef} className="absolute inset-0 size-full" />}
+      {!failed && (
+        <canvas
+          ref={(el) => {
+            canvasRef.current = el
+            if (exposeRef) exposeRef.current = el
+          }}
+          className="absolute inset-0 size-full"
+        />
+      )}
     </div>
   )
 }
@@ -658,7 +708,7 @@ function InviteCard() {
   return (
     <div
       id="invite"
-      className="relative mx-auto w-full max-w-[540px] scroll-mt-28 rounded-[28px] border border-white/10 bg-card/55 p-5 shadow-[0_30px_80px_-30px_rgb(0_0_0/0.8),inset_0_1px_0_rgb(255_255_255/0.08)] backdrop-blur-xl sm:p-7"
+      className="lm-plate relative mx-auto w-full max-w-[540px] scroll-mt-28 rounded-[28px] border border-white/10 bg-card/55 p-5 shadow-[0_30px_80px_-30px_rgb(0_0_0/0.8),inset_0_1px_0_rgb(255_255_255/0.08)] backdrop-blur-xl sm:p-7"
     >
       {welcome ? (
         <div className="lm-anim py-4 text-center" style={{ animation: "lm-rise 600ms cubic-bezier(.22,1,.36,1) both" }}>
@@ -969,7 +1019,7 @@ function ReadingLens({ onClaim }: { onClaim: (i: number) => void }) {
       onPointerMove={onPointerMove}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
-      className={`relative select-none overflow-hidden ${PLATE} ${dragging ? "cursor-grabbing" : "cursor-grab"}`}
+      className={`lm-plate relative select-none overflow-hidden ${PLATE} ${dragging ? "cursor-grabbing" : "cursor-grab"}`}
     >
       <ChannelFilters uid={uid} />
       <div ref={sceneRef}>
@@ -1028,7 +1078,7 @@ function LensShowcase() {
         className="pointer-events-none absolute inset-x-0 top-1/3 -z-0 mx-auto h-[420px] max-w-4xl rounded-full bg-primary/10 blur-[120px]"
       />
       <div className="relative mx-auto grid max-w-6xl items-center gap-10 px-5 sm:px-8 lg:grid-cols-[0.9fr_1.25fr] lg:gap-14">
-        <div>
+        <div data-rv="">
           <p className={LABEL}>The Prism lens</p>
           <h2 id="lens-title" className="mt-4 text-[40px] leading-[1.02] tracking-[-0.03em] sm:text-[54px]">
             Every claim has a <span style={{ fontFamily: FONT_SERIF }} className="font-normal italic text-primary">receipt.</span>
@@ -1037,7 +1087,7 @@ function LensShowcase() {
             Drag the lens across the paper — or focus it and use the arrow keys. Lumen splits each highlighted claim into its
             source, page and a calibrated confidence, printed too small to read anywhere but under glass.
           </p>
-          <div className={`mt-8 p-5 ${PLATE}`} aria-live="polite">
+          <div className={`lm-plate mt-8 p-5 ${PLATE}`} aria-live="polite">
             <div className="flex items-baseline justify-between">
               <span className={LABEL}>Claim under lens</span>
               <span className="text-[12px] tabular-nums text-muted-foreground">
@@ -1071,7 +1121,9 @@ function LensShowcase() {
             </div>
           </div>
         </div>
-        <ReadingLens onClaim={setIdx} />
+        <div data-rv="" style={{ "--d": "120ms" } as React.CSSProperties}>
+          <ReadingLens onClaim={setIdx} />
+        </div>
       </div>
     </section>
   )
@@ -1221,21 +1273,856 @@ function BillingToggle({ value, onChange }: { value: Billing; onChange: (v: Bill
   )
 }
 
+/* ───────────────────────────── Prism hero lens ───────────────────────────── */
+
+const HERO_NOTES = [
+  { word: "Research", note: "Nature 2024 · p.12", conf: 0.94 },
+  { word: "that", note: "Cell Rep 2023 · p.7", conf: 0.88 },
+  { word: "cites", note: "Neuron 2022 · p.4", conf: 0.91 },
+  { word: "itself.", note: "PNAS 2025 · p.19", conf: 0.79 },
+]
+const H1_CLS =
+  "mx-auto max-w-5xl text-[52px] font-semibold leading-[0.98] tracking-[-0.045em] sm:text-[84px] lg:text-[100px]"
+const WORD_GRADIENTS = [
+  "",
+  "",
+  "linear-gradient(90deg,#b7adff,#a2c8ff)",
+  "linear-gradient(90deg,#a2c8ff,#8fe9ff 45%,#5ff0d6)",
+]
+const HERO_DISPERSION = 0.5
+
+/** "live" is the real page; "lens" adds micro-notes; "r" / "c" are the chromatic-split copies. */
+type Tone = "live" | "lens" | "r" | "c"
+
+function MicroNote({ children, className = "" }: { children: React.ReactNode; className?: string }) {
+  return (
+    <span
+      className={`absolute left-1/2 -translate-x-1/2 whitespace-nowrap rounded-[2px] bg-accent/15 px-[3px] font-medium not-italic tracking-normal tabular-nums text-accent ${className}`}
+      style={{ fontFamily: FONT_UI, fontSize: 7, lineHeight: 1.35 }}
+    >
+      {children}
+    </span>
+  )
+}
+
+function HeroWord({ i, tone, children }: { i: number; tone: Tone; children: React.ReactNode }) {
+  const n = HERO_NOTES[i]
+  const grad = WORD_GRADIENTS[i]
+  return (
+    <span data-hw={tone === "live" ? i : undefined} className="relative">
+      <span
+        className={grad && (tone === "live" || tone === "lens") ? "-mr-[0.08em] bg-clip-text pr-[0.08em] text-transparent" : undefined}
+        style={grad && (tone === "live" || tone === "lens") ? { backgroundImage: grad } : undefined}
+      >
+        {children}
+      </span>
+      {tone === "lens" && (
+        <>
+          <MicroNote className="top-[92%]">[{n.note}]</MicroNote>
+          <span
+            className="absolute -right-[7px] top-[14%] font-semibold not-italic tracking-normal text-accent"
+            style={{ fontFamily: FONT_UI, fontSize: 8 }}
+          >
+            {i + 1}
+          </span>
+        </>
+      )}
+    </span>
+  )
+}
+
+function HeadlineText({ tone }: { tone: Tone }) {
+  return (
+    <>
+      <HeroWord i={0} tone={tone}>
+        Research
+      </HeroWord>{" "}
+      <HeroWord i={1} tone={tone}>
+        that
+      </HeroWord>
+      <br />
+      <span style={{ fontFamily: FONT_SERIF }} className="pr-3 font-normal italic tracking-[-0.02em]">
+        <HeroWord i={2} tone={tone}>
+          cites
+        </HeroWord>{" "}
+        <HeroWord i={3} tone={tone}>
+          itself.
+        </HeroWord>
+      </span>
+    </>
+  )
+}
+
+/** Badge, headline and lede. Rendered once live, and three more times inside the hero lens. */
+const HeroCopy = React.memo(function HeroCopy({ lens = false }: { lens?: boolean }) {
+  const badgeCls =
+    "inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] py-1 pl-1 pr-3.5 text-[13px] text-foreground/85"
+  const badge = (
+    <>
+      <span className="rounded-full bg-primary/25 px-2 py-0.5 text-[11px] font-medium text-[#cfc8ff]">New</span>
+      <span className="sm:hidden">Prism lens: every claim, sourced</span>
+      <span className="hidden sm:inline">Prism lens: see the source behind every sentence</span>
+      <span aria-hidden="true">→</span>
+    </>
+  )
+  return (
+    <>
+      {lens ? (
+        <span className={badgeCls}>{badge}</span>
+      ) : (
+        <a href="#lens" className={`${badgeCls} backdrop-blur-md hover:bg-white/[0.07] ${FOCUS}`}>
+          {badge}
+        </a>
+      )}
+      <div className="relative mt-7">
+        {!lens && (
+          <>
+            <div
+              aria-hidden="true"
+              data-ab="r"
+              className={`${H1_CLS} pointer-events-none absolute inset-x-0 top-0 select-none text-[#ff3d7f]`}
+              style={{ mixBlendMode: "screen", opacity: 0 }}
+            >
+              <HeadlineText tone="r" />
+            </div>
+            <div
+              aria-hidden="true"
+              data-ab="c"
+              className={`${H1_CLS} pointer-events-none absolute inset-x-0 top-0 select-none text-[#2ee6ff]`}
+              style={{ mixBlendMode: "screen", opacity: 0 }}
+            >
+              <HeadlineText tone="c" />
+            </div>
+          </>
+        )}
+        {lens ? (
+          <div className={H1_CLS}>
+            <HeadlineText tone="lens" />
+          </div>
+        ) : (
+          <h1 id="hero-title" className={`relative ${H1_CLS}`}>
+            <HeadlineText tone="live" />
+          </h1>
+        )}
+      </div>
+      <p className="mx-auto mt-6 max-w-[38rem] text-[16px] leading-relaxed text-foreground/70 sm:text-[18px]">
+        Lumen reads{" "}
+        <span className="relative">
+          214 million papers
+          {lens && <MicroNote className="top-[88%]">[snapshot 2026-12-01]</MicroNote>}
+        </span>{" "}
+        so you don’t have to — then drafts answers you can defend, with every claim pinned to{" "}
+        <span className="relative">
+          the page it came from
+          {lens && <MicroNote className="top-[88%]">[page anchor · DOI]</MicroNote>}
+        </span>
+        .
+      </p>
+    </>
+  )
+})
+
+type Box = { x: number; y: number; w: number; h: number }
+type HeroLensState = {
+  pos: number[]
+  vel: number[]
+  target: number[]
+  mode: "drift" | "drag" | "key"
+  hover: number[] | null
+  parkUntil: number
+  key: number
+  t: number
+  ab: number[]
+  last: number
+  raf: number
+  running: boolean
+  D: number
+  mag: number
+  stage: Box
+  h1: Box
+  aur: Box
+  words: number[][]
+  text: number[]
+  abEls: HTMLElement[]
+  abOn: boolean
+  ready: boolean
+}
+
+function HeroLens({
+  sectionRef,
+  stageRef,
+  auroraRef,
+}: {
+  sectionRef: React.RefObject<HTMLElement | null>
+  stageRef: React.RefObject<HTMLDivElement | null>
+  auroraRef: React.RefObject<HTMLCanvasElement | null>
+}) {
+  const uid = React.useId().replace(/[^\w-]/g, "")
+  const reduce = usePrefersReducedMotion()
+  const wrapRef = React.useRef<HTMLDivElement>(null)
+  const bodyRef = React.useRef<HTMLDivElement>(null)
+  const handleRef = React.useRef<HTMLDivElement>(null)
+  const layerRefs = React.useRef<(HTMLDivElement | null)[]>([])
+  const canvasRef = React.useRef<HTMLCanvasElement>(null)
+  const [stage, setStage] = React.useState<Box | null>(null)
+  const [D, setD] = React.useState(0)
+  const [ready, setReady] = React.useState(false)
+  const [pressed, setPressed] = React.useState(false)
+  const [idx, setIdx] = React.useState(2)
+  const box0 = { x: 0, y: 0, w: 0, h: 0 }
+  const S = React.useRef<HeroLensState>({
+    pos: [0, 0],
+    vel: [0, 0],
+    target: [0, 0],
+    mode: "drift",
+    hover: null,
+    parkUntil: 0,
+    key: 2,
+    t: 2.2,
+    ab: [7, 0],
+    last: 0,
+    raf: 0,
+    running: false,
+    D: 0,
+    mag: 1.5,
+    stage: box0,
+    h1: box0,
+    aur: box0,
+    words: [],
+    text: [0, 0],
+    abEls: [],
+    abOn: true,
+    ready: false,
+  })
+
+  const yRange = () => {
+    const { h1, D: d } = S.current
+    const a = h1.y + d / 2 - 22
+    const b = h1.y + h1.h - 10
+    return a < b ? [a, b] : [(a + b) / 2, (a + b) / 2]
+  }
+  const clampX = (x: number) => {
+    const { stage: st, D: d } = S.current
+    return clamp(x, st.x + d * 0.3, st.x + st.w - d * 0.3)
+  }
+  const roam = (p: number[]) => {
+    const [a, b] = yRange()
+    return [clampX(p[0]), clamp(p[1], a, b)]
+  }
+  const lissajous = (t: number) => {
+    const { text, D: d } = S.current
+    const [a, b] = yRange()
+    const ax = Math.max(0, (text[1] - text[0]) / 2 - d * 0.16)
+    return [(text[0] + text[1]) / 2 + ax * Math.sin(t * 0.2 - 0.75), (a + b) / 2 + ((b - a) / 2) * Math.sin(t * 0.43 + 0.6)]
+  }
+
+  const scratchRef = React.useRef<HTMLCanvasElement | null>(null)
+  const grabRef = React.useRef<HTMLCanvasElement | null>(null)
+  /**
+   * Copy the aurora under the lens into the lens canvas, once per channel at that channel's
+   * magnification: each pass is isolated to R, G or B (multiply) and summed additively, which is
+   * the same as screen-blending three channel layers over black.
+   */
+  const drawCanvas = (x: number, y: number, spread: number) => {
+    const s = S.current
+    const cv = canvasRef.current
+    if (!cv) return
+    const ctx = cv.getContext("2d", { alpha: false })
+    const scratch = (scratchRef.current ??= document.createElement("canvas"))
+    if (scratch.width !== cv.width) {
+      scratch.width = cv.width
+      scratch.height = cv.height
+    }
+    const sx = scratch.getContext("2d", { alpha: false })
+    if (!ctx || !sx) return
+    const px = cv.width
+    const src = auroraRef.current
+    // Read the WebGL canvas once per frame, at the widest (least magnified) channel's footprint.
+    const grab = (grabRef.current ??= document.createElement("canvas"))
+    if (grab.width !== px) {
+      grab.width = px
+      grab.height = px
+    }
+    const gx = grab.getContext("2d", { alpha: false })
+    const live = !!(gx && src && src.width > 1 && s.aur.w > 0)
+    const half0 = s.D / (2 * s.mag * (1 - spread))
+    if (live && gx && src) {
+      const kx = src.width / s.aur.w
+      const ky = src.height / s.aur.h
+      gx.fillStyle = "#07060f"
+      gx.fillRect(0, 0, px, px)
+      gx.drawImage(src, (x - half0 - s.aur.x) * kx, (y - half0 - s.aur.y) * ky, 2 * half0 * kx, 2 * half0 * ky, 0, 0, px, px)
+    }
+    ctx.globalCompositeOperation = "source-over"
+    ctx.fillStyle = "#000"
+    ctx.fillRect(0, 0, px, px)
+    ctx.globalCompositeOperation = "lighter"
+    for (let i = 0; i < 3; i++) {
+      const m = s.mag * (1 + (i - 1) * spread)
+      const half = s.D / (2 * m)
+      sx.globalCompositeOperation = "source-over"
+      sx.fillStyle = "#07060f"
+      sx.fillRect(0, 0, px, px)
+      if (live) {
+        const k = px / (2 * half0)
+        sx.drawImage(grab, (half0 - half) * k, (half0 - half) * k, 2 * half * k, 2 * half * k, 0, 0, px, px)
+      } else {
+        // Same three glows as the Aurora's CSS fallback.
+        const k = px / (2 * half)
+        sx.setTransform(k, 0, 0, k, -(x - half) * k, -(y - half) * k)
+        const W = s.stage.x * 2 + s.stage.w
+        const glows: [number, number, number, string][] = [
+          [0.3, 0.18, 0.4, AURORA_COLORS[0]],
+          [0.62, 0.12, 0.33, AURORA_COLORS[1]],
+          [0.85, 0.24, 0.27, AURORA_COLORS[2]],
+        ]
+        glows.forEach(([gx, gy, a, c]) => {
+          const g = sx.createRadialGradient(gx * W, gy * 780, 0, gx * W, gy * 780, W * 0.32)
+          g.addColorStop(0, `${c}${Math.round(a * 255).toString(16).padStart(2, "0")}`)
+          g.addColorStop(1, `${c}00`)
+          sx.fillStyle = g
+          sx.fillRect(x - half, y - half, half * 2, half * 2)
+        })
+        sx.setTransform(1, 0, 0, 1, 0, 0)
+      }
+      sx.globalCompositeOperation = "multiply"
+      sx.fillStyle = ["#ff0000", "#00ff00", "#0000ff"][i]
+      sx.fillRect(0, 0, px, px)
+      ctx.drawImage(scratch, 0, 0)
+    }
+  }
+
+  const paint = () => {
+    const s = S.current
+    if (!s.ready) return
+    const [x, y] = s.pos
+    const d = s.D
+    const speed = Math.min(Math.hypot(s.vel[0], s.vel[1]) / 260, 4)
+    const stretch = Math.min(speed * 0.07, 0.22)
+    const spread = HERO_DISPERSION * 0.1 + speed * 0.02
+    const angle = Math.atan2(s.vel[1], s.vel[0])
+    const tr = `translate(${x - d / 2}px, ${y - d / 2}px)`
+    if (wrapRef.current) wrapRef.current.style.transform = tr
+    if (handleRef.current) handleRef.current.style.transform = tr
+    if (bodyRef.current)
+      bodyRef.current.style.transform = `rotate(${angle}rad) scale(${1 + stretch}, ${1 - stretch * 0.55}) rotate(${-angle}rad)`
+    layerRefs.current.forEach((layer, i) => {
+      if (!layer) return
+      layer.style.transformOrigin = `${x - s.stage.x}px ${y - s.stage.y}px`
+      layer.style.transform = `translate(${d / 2 - x}px, ${d / 2 - y}px) scale(${s.mag * (1 + (i - 1) * spread)})`
+    })
+    drawCanvas(x, y, spread)
+    const [ax, ay] = s.ab
+    const a = Math.hypot(ax, ay)
+    if (a >= 0.06 || s.abOn) {
+      s.abOn = a >= 0.06
+      s.abEls.forEach((el, i) => {
+        const sign = i === 0 ? 1 : -1
+        el.style.opacity = s.abOn ? String(Math.min(1, a / 2.2) * 0.9) : "0"
+        el.style.transform = s.abOn ? `translate(${(ax * sign).toFixed(2)}px, ${(ay * sign).toFixed(2)}px)` : "none"
+      })
+    }
+  }
+  const paintRef = React.useRef(paint)
+  paintRef.current = paint
+
+  /** Move the lens to its target instantly (reduced motion, or no running loop). */
+  const snap = () => {
+    const s = S.current
+    s.pos = [...s.target]
+    s.vel = [0, 0]
+    s.ab = [0, 0]
+    paintRef.current()
+  }
+
+  const measure = React.useCallback(() => {
+    const sec = sectionRef.current
+    const stg = stageRef.current
+    const h1 = stg?.querySelector("h1")
+    if (!sec || !stg || !h1) return
+    const s = S.current
+    const sr = sec.getBoundingClientRect()
+    const rel = (r: DOMRect): Box => ({ x: r.left - sr.left, y: r.top - sr.top, w: r.width, h: r.height })
+    const st = rel(stg.getBoundingClientRect())
+    s.stage = st
+    s.h1 = rel(h1.getBoundingClientRect())
+    const wordBoxes = Array.from(stg.querySelectorAll<HTMLElement>("[data-hw]")).map((el) => rel(el.getBoundingClientRect()))
+    s.words = wordBoxes.map((b) => [b.x + b.w / 2, b.y + b.h * 0.55])
+    s.text = wordBoxes.length
+      ? [Math.min(...wordBoxes.map((b) => b.x)), Math.max(...wordBoxes.map((b) => b.x + b.w))]
+      : [s.h1.x, s.h1.x + s.h1.w]
+    s.abEls = Array.from(stg.querySelectorAll<HTMLElement>("[data-ab]"))
+    const cv = auroraRef.current
+    if (cv) s.aur = rel(cv.getBoundingClientRect())
+    const d = sr.width < 640 ? 152 : sr.width < 1024 ? 216 : 276
+    s.D = d
+    s.mag = sr.width < 640 ? 1.45 : 1.55
+    setD(d)
+    setStage((p) =>
+      p && Math.abs(p.x - st.x) < 0.5 && Math.abs(p.y - st.y) < 0.5 && Math.abs(p.w - st.w) < 0.5 && Math.abs(p.h - st.h) < 0.5
+        ? p
+        : st,
+    )
+    if (s.mode === "key") s.target = roam(s.words[s.key] ?? s.target)
+    else if (!s.running || reducedMotion()) s.target = reducedMotion() ? roam(s.words[2] ?? [0, 0]) : roam(lissajous(s.t))
+    if (!s.ready || !s.running) {
+      s.ready = true
+      snap()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Size the per-channel lens canvases (the aurora is soft, so 0.75 × capped DPR is plenty).
+  useIsoLayoutEffect(() => {
+    if (!D) return
+    const px = Math.round(D * Math.min(window.devicePixelRatio || 1, 2) * 0.7)
+    const cv = canvasRef.current
+    if (cv && cv.width !== px) {
+      cv.width = px
+      cv.height = px
+    }
+    paintRef.current()
+  }, [D, stage])
+
+  // Measure on resize, after fonts load and after the hero's entrance animation; then fade the lens in.
+  React.useEffect(() => {
+    const sec = sectionRef.current
+    if (!sec) return
+    measure()
+    const ro = new ResizeObserver(() => measure())
+    ro.observe(sec)
+    if (stageRef.current) ro.observe(stageRef.current)
+    let live = true
+    document.fonts?.ready.then(() => live && measure())
+    const t1 = window.setTimeout(() => {
+      measure()
+      setReady(true)
+    }, reducedMotion() ? 0 : 950)
+    // The aurora paints its first frame asynchronously; repaint once it exists.
+    const t2 = window.setTimeout(() => paintRef.current(), 300)
+    return () => {
+      live = false
+      ro.disconnect()
+      clearTimeout(t1)
+      clearTimeout(t2)
+    }
+  }, [measure, sectionRef, stageRef])
+
+  // The loop: idle Lissajous drift, pointer follow, spring, chromatic headline settle.
+  React.useEffect(() => {
+    const sec = sectionRef.current
+    if (!sec) return
+    const s = S.current
+    let visible = true
+    const frame = (now: number) => {
+      const dt = Math.min((now - s.last) / 1000, 1 / 30)
+      s.last = now
+      s.t += dt
+      if (s.mode === "drift") {
+        if (s.hover) s.target = roam(s.hover)
+        else if (now > s.parkUntil) s.target = roam(lissajous(s.t))
+      }
+      for (let k = 0; k < 2; k++) {
+        s.vel[k] += (STIFFNESS * (s.target[k] - s.pos[k]) - DAMPING * s.vel[k]) * dt
+        s.pos[k] += s.vel[k] * dt
+      }
+      const decay = Math.exp(-dt * 5.5)
+      s.ab = [s.ab[0] * decay, s.ab[1] * decay]
+      paintRef.current()
+      s.raf = requestAnimationFrame(frame)
+    }
+    const update = () => {
+      const run = !reduce && visible && !document.hidden
+      if (run && !s.running) {
+        s.running = true
+        s.last = performance.now()
+        s.raf = requestAnimationFrame(frame)
+      } else if (!run && s.running) {
+        s.running = false
+        cancelAnimationFrame(s.raf)
+        s.raf = 0
+      }
+    }
+    if (reduce) {
+      s.ab = [0, 0]
+      s.hover = null
+      measure()
+      snap()
+    }
+    const io = new IntersectionObserver(([e]) => {
+      visible = e.isIntersecting
+      update()
+    })
+    io.observe(sec)
+    document.addEventListener("visibilitychange", update)
+    // rAF watchdog: if frames stall, snap the lens to where it is heading and settle the headline.
+    const watchdog = window.setInterval(() => {
+      if (s.running && performance.now() - s.last > 100) snap()
+    }, 500)
+
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse" || reduce) return
+      const r = sec.getBoundingClientRect()
+      const x = e.clientX - r.left
+      const y = e.clientY - r.top
+      const st = s.stage
+      const inside = x > st.x - 40 && x < st.x + st.w + 40 && y > st.y - 10 && y < st.y + st.h + 30
+      s.hover = inside ? [x, y] : null
+      s.ab[0] = clamp(s.ab[0] + clamp(e.movementX * 0.12, -1.6, 1.6), -7, 7)
+      s.ab[1] = clamp(s.ab[1] + clamp(e.movementY * 0.06, -1, 1), -4, 4)
+    }
+    const onLeave = () => {
+      s.hover = null
+    }
+    let lastY = window.scrollY
+    const onScroll = () => {
+      const dy = window.scrollY - lastY
+      lastY = window.scrollY
+      if (!s.running) return
+      s.ab[1] = clamp(s.ab[1] + clamp(dy * 0.05, -2, 2), -6, 6)
+    }
+    sec.addEventListener("pointermove", onMove)
+    sec.addEventListener("pointerleave", onLeave)
+    window.addEventListener("scroll", onScroll, { passive: true })
+    update()
+    return () => {
+      s.running = false
+      cancelAnimationFrame(s.raf)
+      s.raf = 0
+      io.disconnect()
+      clearInterval(watchdog)
+      document.removeEventListener("visibilitychange", update)
+      sec.removeEventListener("pointermove", onMove)
+      sec.removeEventListener("pointerleave", onLeave)
+      window.removeEventListener("scroll", onScroll)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reduce, measure, sectionRef])
+
+  const settleIfIdle = () => {
+    if (!S.current.running) snap()
+  }
+  const nearestWord = (x: number, y: number) => {
+    let best = 0
+    let bd = Infinity
+    S.current.words.forEach((p, i) => {
+      const dd = Math.hypot(p[0] - x, (p[1] - y) * 1.4)
+      if (dd < bd) {
+        bd = dd
+        best = i
+      }
+    })
+    return best
+  }
+  const local = (e: React.PointerEvent) => {
+    const r = sectionRef.current!.getBoundingClientRect()
+    const s = S.current
+    return [clampX(e.clientX - r.left), clamp(e.clientY - r.top, s.stage.y + s.D * 0.3, s.stage.y + s.stage.h)]
+  }
+  const goKey = (n: number) => {
+    const s = S.current
+    const i = clamp(n, 0, HERO_NOTES.length - 1)
+    s.mode = "key"
+    s.key = i
+    s.target = roam(s.words[i] ?? s.target)
+    setIdx(i)
+    settleIfIdle()
+  }
+  const onKey = (e: React.KeyboardEvent) => {
+    const s = S.current
+    const map: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1, PageDown: 1, PageUp: -1 }
+    const from = s.mode === "key" ? s.key : idx
+    if (e.key in map) goKey(from + map[e.key])
+    else if (e.key === "Home") goKey(0)
+    else if (e.key === "End") goKey(HERO_NOTES.length - 1)
+    else if (e.key === "Escape" && s.mode === "key") {
+      s.mode = "drift"
+      s.parkUntil = 0
+    } else return
+    e.preventDefault()
+  }
+  const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const s = S.current
+    if (s.mode !== "drag") return
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
+    s.mode = "drift"
+    s.parkUntil = performance.now() + 2600
+    setPressed(false)
+    const i = nearestWord(s.target[0], s.target[1])
+    s.key = i
+    setIdx(i)
+  }
+
+  const n = HERO_NOTES[idx]
+  const ringR = D / 2 + 15
+  const ringText = "PRISM LENS ✦ DRAG ME ✦ FIND THE SOURCE ✦ "
+
+  return (
+    <>
+      <svg width="0" height="0" className="absolute" aria-hidden="true" focusable="false">
+        <defs>
+          {CHANNELS.map((c) => (
+            <filter key={c} id={`${uid}-${c}`} x="-0.02" y="-0.05" width="1.04" height="1.2" colorInterpolationFilters="sRGB">
+              <feColorMatrix type="matrix" values={CHANNEL_MATRIX[c]} />
+            </filter>
+          ))}
+        </defs>
+      </svg>
+      {D > 0 && stage && (
+        <div
+          ref={wrapRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute left-0 top-0 z-20 will-change-transform"
+          style={{
+            width: D,
+            height: D,
+            opacity: ready ? 1 : 0,
+            scale: pressed ? "1.12" : "1",
+            transition: `${PRESS}, opacity 900ms ease`,
+          }}
+        >
+          {/* Soft spectral bloom behind the glass. */}
+          <div
+            className="absolute -inset-[22%] rounded-full opacity-70"
+            style={{
+              background:
+                "conic-gradient(from 210deg, rgb(255 77 109/.4), rgb(255 224 102/.25), rgb(93 255 155/.28), rgb(63 213 255/.4), rgb(125 107 255/.45), rgb(255 95 210/.35), rgb(255 77 109/.4))",
+              WebkitMask: "radial-gradient(closest-side, #000 52%, rgb(0 0 0/.35) 72%, transparent)",
+              mask: "radial-gradient(closest-side, #000 52%, rgb(0 0 0/.35) 72%, transparent)",
+            }}
+          />
+          <div ref={bodyRef} className="relative size-full will-change-transform">
+            <div className={`relative size-full rounded-full ${LENS_SHADOW}`}>
+              <div className="absolute inset-0 overflow-hidden rounded-full bg-black" style={{ isolation: "isolate" }}>
+                <canvas ref={canvasRef} className="absolute inset-0 size-full" />
+                {CHANNELS.map((c, i) => (
+                  <div
+                    key={c}
+                    ref={(el) => void (layerRefs.current[i] = el)}
+                    data-prism-layer=""
+                    className="absolute text-center will-change-transform"
+                    style={{
+                      left: stage.x,
+                      top: stage.y,
+                      width: stage.w,
+                      height: stage.h + 36,
+                      filter: `url(#${uid}-${c})`,
+                      mixBlendMode: "screen",
+                    }}
+                  >
+                    <HeroCopy lens />
+                  </div>
+                ))}
+                {/* Spectral fringe toward the rim. */}
+                <div
+                  className="absolute inset-0 rounded-full"
+                  style={{
+                    mixBlendMode: "screen",
+                    opacity: 0.5,
+                    background:
+                      "conic-gradient(from 40deg, #ff4d6d, #ffe066, #5dff9b, #3fd5ff, #7d6bff, #ff5fd2, #ff4d6d)",
+                    WebkitMask: "radial-gradient(circle, transparent 72%, #000 99%)",
+                    mask: "radial-gradient(circle, transparent 72%, #000 99%)",
+                  }}
+                />
+              </div>
+              <div className="absolute inset-0 rounded-full" style={HIGHLIGHT} />
+            </div>
+          </div>
+          {/* Thin rotating caustic ring. */}
+          <div
+            className="lm-anim absolute -inset-[5px] rounded-full"
+            style={{
+              opacity: 0.7,
+              background:
+                "conic-gradient(#ff4d6d, #ff9a3c, #ffe066, #5dff9b, #3fd5ff, #7d6bff, #ff5fd2, transparent 80%, transparent 88%, #ff4d6d)",
+              WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px), #000 calc(100% - .5px), transparent 100%)",
+              mask: "radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px), #000 calc(100% - .5px), transparent 100%)",
+              animation: "lm-spin 16s linear infinite",
+            }}
+          />
+          <svg
+            className="lm-anim absolute overflow-visible"
+            style={{ left: D / 2 - ringR, top: D / 2 - ringR, width: ringR * 2, height: ringR * 2, animation: "lm-spin-r 60s linear infinite" }}
+            viewBox={`0 0 ${ringR * 2} ${ringR * 2}`}
+          >
+            <defs>
+              <path id={`${uid}-ring`} d={`M ${ringR} ${ringR} m -${ringR - 4} 0 a ${ringR - 4} ${ringR - 4} 0 1 1 ${2 * (ringR - 4)} 0 a ${ringR - 4} ${ringR - 4} 0 1 1 -${2 * (ringR - 4)} 0`} />
+            </defs>
+            <text
+              fill="rgb(236 234 255 / 0.55)"
+              style={{ fontFamily: FONT_UI, fontSize: D < 200 ? 7 : 8.5, letterSpacing: "0.3em", fontWeight: 500 }}
+            >
+              <textPath href={`#${uid}-ring`} textLength={Math.floor(2 * Math.PI * (ringR - 4)) - 6} lengthAdjust="spacing">
+                {D < 200 ? ringText : ringText + ringText}
+              </textPath>
+            </text>
+          </svg>
+        </div>
+      )}
+      {D > 0 && stage && (
+        <div
+          ref={handleRef}
+          role="slider"
+          tabIndex={0}
+          aria-label="Prism lens over the headline — reveals the source behind each word"
+          aria-valuemin={1}
+          aria-valuemax={HERO_NOTES.length}
+          aria-valuenow={idx + 1}
+          aria-valuetext={`“${n.word}” — ${n.note.replace("p.", "page ")}, confidence ${n.conf.toFixed(2)}`}
+          onKeyDown={onKey}
+          onBlur={() => {
+            const s = S.current
+            if (s.mode === "key") {
+              s.mode = "drift"
+              s.parkUntil = performance.now() + 1400
+            }
+          }}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return
+            const s = S.current
+            e.preventDefault()
+            e.currentTarget.setPointerCapture(e.pointerId)
+            e.currentTarget.focus({ preventScroll: true })
+            s.mode = "drag"
+            s.target = local(e)
+            setPressed(true)
+            settleIfIdle()
+          }}
+          onPointerMove={(e) => {
+            const s = S.current
+            if (s.mode !== "drag") return
+            s.target = local(e)
+            settleIfIdle()
+          }}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          className={`absolute left-0 top-0 z-30 touch-none rounded-full outline-none focus-visible:outline-2 focus-visible:outline-offset-[10px] focus-visible:outline-ring ${pressed ? "cursor-grabbing" : "cursor-grab"}`}
+          style={{ width: D, height: D }}
+        />
+      )}
+    </>
+  )
+}
+
+/* ───────────────────────────── Spectral prism ornament ───────────────────────────── */
+
+const SPECTRUM = ["#ff4d6d", "#ff9a3c", "#ffe066", "#5dff9b", "#3fd5ff", "#6f7bff", "#c06bff"]
+const SOURCES = ["Nature", "Cell", "Neuron", "PNAS", "Lancet", "arXiv", "bioRxiv"]
+
+/** A white beam enters a glass prism and fans out into a soft spectrum. */
+function SpectrumPrism({ className = "", labels = false }: { className?: string; labels?: boolean }) {
+  const id = React.useId().replace(/[^\w-]/g, "")
+  const ex = 654
+  const ey = 168
+  const bandY = (i: number) => 84 + i * 36
+  return (
+    <svg viewBox="0 0 1200 360" className={`lm-anim block h-auto w-full ${className}`} aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id={`${id}-fade`} x1={ex} x2="1200" y1="0" y2="0" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#fff" stopOpacity="1" />
+          <stop offset="0.5" stopColor="#fff" stopOpacity="0.75" />
+          <stop offset="1" stopColor="#fff" stopOpacity="0" />
+        </linearGradient>
+        <mask id={`${id}-m`} maskUnits="userSpaceOnUse" x="0" y="0" width="1200" height="360">
+          <rect x="0" y="0" width="1200" height="360" fill={`url(#${id}-fade)`} />
+        </mask>
+        <linearGradient id={`${id}-beam`} x1="0" x2="546" y1="0" y2="0" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#fff" stopOpacity="0" />
+          <stop offset="0.35" stopColor="#fff" stopOpacity="0.75" />
+          <stop offset="1" stopColor="#fff" stopOpacity="1" />
+        </linearGradient>
+        <linearGradient id={`${id}-glass`} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#fff" stopOpacity="0.22" />
+          <stop offset="0.5" stopColor="#c9c2ff" stopOpacity="0.07" />
+          <stop offset="1" stopColor="#fff" stopOpacity="0.12" />
+        </linearGradient>
+        <filter id={`${id}-blur`} x="-10%" y="-30%" width="120%" height="160%">
+          <feGaussianBlur stdDeviation="10" />
+        </filter>
+        <filter id={`${id}-soft`} x="-10%" y="-60%" width="120%" height="220%">
+          <feGaussianBlur stdDeviation="3" />
+        </filter>
+        <radialGradient id={`${id}-halo`}>
+          <stop offset="0" stopColor="#fff" stopOpacity="0.28" />
+          <stop offset="1" stopColor="#fff" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      <ellipse cx="600" cy="175" rx="190" ry="120" fill={`url(#${id}-halo)`} />
+      {/* spectrum fan: bloom + crisp */}
+      <g mask={`url(#${id}-m)`}>
+        <g filter={`url(#${id}-blur)`} opacity="0.75">
+          {SPECTRUM.map((c, i) => (
+            <path key={c} d={`M${ex} ${ey - 3 + i}L1200 ${bandY(i)}L1200 ${bandY(i + 1)}L${ex} ${ey - 2 + i}Z`} fill={c} />
+          ))}
+        </g>
+        {SPECTRUM.map((c, i) => (
+          <path
+            key={c}
+            d={`M${ex} ${ey - 3 + i}L1200 ${bandY(i) + 3}L1200 ${bandY(i + 1) - 3}L${ex} ${ey - 2 + i}Z`}
+            fill={c}
+            opacity="0.55"
+            style={{ animation: `lm-band 5.5s ease-in-out ${i * 0.4}s infinite` }}
+          />
+        ))}
+      </g>
+      {/* incoming beam */}
+      <path d="M0 214 L546 174" stroke="#fff" strokeWidth="9" strokeOpacity="0.35" filter={`url(#${id}-soft)`} />
+      <path d="M0 214 L546 174" stroke={`url(#${id}-beam)`} strokeWidth="2" strokeLinecap="round" />
+      <path
+        d="M0 214 L546 174"
+        stroke="#fff"
+        strokeWidth="3"
+        strokeLinecap="round"
+        strokeDasharray="70 1200"
+        style={{ animation: "lm-beam 3.6s cubic-bezier(.45,0,.2,1) infinite" }}
+      />
+      {/* path inside the glass */}
+      <path d={`M546 174 L${ex} ${ey}`} stroke="#fff" strokeOpacity="0.55" strokeWidth="2.5" filter={`url(#${id}-soft)`} />
+      {/* the prism */}
+      <path d="M600 70 L700 250 L500 250 Z" fill={`url(#${id}-glass)`} stroke="#fff" strokeOpacity="0.5" strokeWidth="1.3" strokeLinejoin="round" />
+      <path d="M600 74 L504 247" stroke="#fff" strokeOpacity="0.85" strokeWidth="1.4" strokeLinecap="round" />
+      <path d="M603 80 L692 242" stroke="#bfe9ff" strokeOpacity="0.35" strokeWidth="1" />
+      <path d="M508 246 L692 246" stroke="#fff" strokeOpacity="0.2" strokeWidth="6" filter={`url(#${id}-soft)`} />
+      {labels && (
+        <g className="hidden sm:inline" style={{ fontFamily: FONT_UI, fontSize: 11, letterSpacing: "0.2em" }}>
+          <text x="24" y="200" fill="rgb(236 234 255 / 0.6)" transform="rotate(-4.2 24 200)">
+            YOUR QUESTION
+          </text>
+          <text x="600" y="282" textAnchor="middle" fill="rgb(236 234 255 / 0.75)">
+            LUMEN
+          </text>
+          {SOURCES.map((src, i) => (
+            <text key={src} x="1188" y={bandY(i) + 22} textAnchor="end" fill={SPECTRUM[i]} fillOpacity="0.95">
+              {src.toUpperCase()}
+            </text>
+          ))}
+        </g>
+      )}
+    </svg>
+  )
+}
+
 /* ───────────────────────────── small UI pieces ───────────────────────────── */
 
 function LogoMark({ className = "size-7" }: { className?: string }) {
+  const id = React.useId().replace(/[^\w-]/g, "")
   return (
     <svg viewBox="0 0 32 32" className={className} aria-hidden="true">
       <defs>
-        <linearGradient id="lm-logo" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#a99cff" />
-          <stop offset="0.55" stopColor="#8b7bff" />
-          <stop offset="1" stopColor="#38e1c6" />
+        <linearGradient id={`${id}-g`} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#ffffff" />
+          <stop offset="0.5" stopColor="#b7adff" />
+          <stop offset="1" stopColor="#8b7bff" />
         </linearGradient>
       </defs>
-      <circle cx="16" cy="16" r="15" fill="url(#lm-logo)" opacity="0.18" />
-      <path d="M16 5.5 26 24H6z" fill="none" stroke="url(#lm-logo)" strokeWidth="2.2" strokeLinejoin="round" />
-      <path d="M16 12.5 21.2 22H10.8z" fill="url(#lm-logo)" />
+      <path d="M0.5 19.2 11.4 16.4" stroke="#fff" strokeWidth="1.4" strokeLinecap="round" />
+      <path d="M20.6 15.6 31.5 9.5" stroke="#ff4d6d" strokeWidth="1.5" strokeLinecap="round" />
+      <path d="M20.6 15.9 31.5 13.9" stroke="#ffe066" strokeWidth="1.5" strokeLinecap="round" />
+      <path d="M20.6 16.2 31.5 18.3" stroke="#3fd5ff" strokeWidth="1.5" strokeLinecap="round" />
+      <path d="M20.6 16.5 31.5 22.7" stroke="#8b7bff" strokeWidth="1.5" strokeLinecap="round" />
+      <path d="M16 5.5 25.5 24H6.5z" fill="rgb(183 173 255 / 0.22)" stroke={`url(#${id}-g)`} strokeWidth="1.8" strokeLinejoin="round" />
+      <path d="M11.4 16.4 20.6 15.9" stroke="#fff" strokeOpacity="0.7" strokeWidth="1" />
     </svg>
   )
 }
@@ -1336,7 +2223,7 @@ function Nav() {
 function ProductPreview() {
   return (
     <div className="relative mx-auto mt-16 max-w-5xl px-5 sm:mt-20 sm:px-8" aria-label="Product preview" role="img">
-      <div className={`overflow-hidden ${PLATE} bg-card/80 backdrop-blur`}>
+      <div className={`lm-plate overflow-hidden ${PLATE} bg-card/80 backdrop-blur`}>
         <div className="flex items-center gap-2 border-b border-white/[0.06] px-5 py-3">
           <span className="size-2.5 rounded-full bg-white/10" />
           <span className="size-2.5 rounded-full bg-white/10" />
@@ -1377,32 +2264,18 @@ function ProductPreview() {
 }
 
 function Hero() {
+  const sectionRef = React.useRef<HTMLElement>(null)
+  const stageRef = React.useRef<HTMLDivElement>(null)
+  const auroraRef = React.useRef<HTMLCanvasElement | null>(null)
   return (
-    <section id="top" aria-labelledby="hero-title" className="relative isolate overflow-hidden pb-20 pt-14 sm:pt-20">
-      <Aurora className="inset-x-0 top-0 -z-10 h-[780px] sm:h-[860px]" />
+    <section ref={sectionRef} id="top" aria-labelledby="hero-title" className="relative isolate overflow-hidden pb-20 pt-14 sm:pt-20">
+      <Aurora className="inset-x-0 top-0 -z-10 h-[780px] sm:h-[860px]" exposeRef={auroraRef} preserve scale={0.5} />
       <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-[560px] -z-10 h-[320px] bg-gradient-to-b from-transparent to-background sm:top-[640px]" />
       <div className="lm-anim mx-auto max-w-6xl px-5 text-center sm:px-8" style={{ animation: "lm-rise 900ms cubic-bezier(.22,1,.36,1) both" }}>
-        <a
-          href="#lens"
-          className={`inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] py-1 pl-1 pr-3.5 text-[13px] text-foreground/85 backdrop-blur-md hover:bg-white/[0.07] ${FOCUS}`}
-        >
-          <span className="rounded-full bg-primary/25 px-2 py-0.5 text-[11px] font-medium text-[#cfc8ff]">New</span>
-          <span className="sm:hidden">Prism lens: every claim, sourced</span>
-          <span className="hidden sm:inline">Prism lens: see the source behind every sentence</span>
-          <span aria-hidden="true">→</span>
-        </a>
-        <h1 id="hero-title" className="mx-auto mt-7 max-w-5xl text-[52px] font-semibold leading-[0.98] tracking-[-0.045em] sm:text-[84px] lg:text-[100px]">
-          Research that
-          <br />
-          <Serif className="bg-gradient-to-r from-[#b7adff] via-[#8fe9ff] to-[#5ff0d6] bg-clip-text pr-3 tracking-[-0.02em] text-transparent">
-            cites itself.
-          </Serif>
-        </h1>
-        <p className="mx-auto mt-6 max-w-[38rem] text-[16px] leading-relaxed text-foreground/70 sm:text-[18px]">
-          Lumen reads 214 million papers so you don’t have to — then drafts answers you can defend, with every claim pinned to the page
-          it came from.
-        </p>
-        <div className="mt-9">
+        <div ref={stageRef} className="relative">
+          <HeroCopy />
+        </div>
+        <div className="relative z-30 mt-9">
           <InviteCard />
         </div>
         <div className="mt-5 flex flex-col items-center justify-center gap-3 text-[14px] sm:flex-row sm:gap-6">
@@ -1416,6 +2289,7 @@ function Hero() {
           </p>
         </div>
       </div>
+      <HeroLens sectionRef={sectionRef} stageRef={stageRef} auroraRef={auroraRef} />
       <ProductPreview />
     </section>
   )
@@ -1433,7 +2307,7 @@ function Logos() {
   return (
     <section aria-label="Trusted by research teams" className="border-y border-white/[0.05] py-10">
       <p className="text-center text-[11px] uppercase tracking-[0.2em] text-muted-foreground">Trusted by research teams at</p>
-      <ul className="mx-auto mt-6 grid max-w-6xl grid-cols-2 items-center gap-x-6 gap-y-5 px-5 sm:grid-cols-3 sm:px-8 lg:grid-cols-6">
+      <ul data-rv="" className="mx-auto mt-6 grid max-w-6xl grid-cols-2 items-center gap-x-6 gap-y-5 px-5 sm:grid-cols-3 sm:px-8 lg:grid-cols-6">
         {logos.map(([name, cls], i) => (
           <li key={name} className={`text-center text-[16px] text-foreground/45 ${cls}`} style={i === 2 || i === 3 ? { fontFamily: FONT_SERIF, fontSize: 20 } : undefined}>
             {name}
@@ -1455,9 +2329,14 @@ const FEATURES = [
 
 function Features() {
   return (
-    <section id="features" aria-labelledby="features-title" className="scroll-mt-20 py-24 sm:py-32">
+    <section id="features" aria-labelledby="features-title" className="relative isolate scroll-mt-20 py-24 sm:py-32">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute right-[-10%] top-10 -z-10 h-[520px] w-[720px] rounded-full opacity-60 blur-[110px]"
+        style={{ background: "radial-gradient(closest-side, rgb(139 123 255/.35), rgb(56 225 198/.12) 60%, transparent)" }}
+      />
       <div className="mx-auto max-w-6xl px-5 sm:px-8">
-        <div className="max-w-2xl">
+        <div data-rv="" className="max-w-2xl">
           <p className={LABEL}>Features</p>
           <h2 id="features-title" className="mt-4 text-[40px] leading-[1.02] tracking-[-0.03em] sm:text-[54px]">
             A copilot that reads like a <Serif className="text-accent">reviewer.</Serif>
@@ -1467,8 +2346,13 @@ function Features() {
           </p>
         </div>
         <ul className="mt-14 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {FEATURES.map((f) => (
-            <li key={f.label} className={`group relative overflow-hidden p-6 transition-colors hover:border-primary/40 ${PLATE}`}>
+          {FEATURES.map((f, i) => (
+            <li
+              key={f.label}
+              data-rv=""
+              style={{ "--d": `${(i % 3) * 90}ms` } as React.CSSProperties}
+              className={`lm-plate group relative overflow-hidden p-6 transition-colors hover:border-primary/40 ${PLATE}`}
+            >
               <div aria-hidden="true" className="pointer-events-none absolute -right-16 -top-16 size-40 rounded-full bg-primary/0 blur-3xl transition-colors duration-500 group-hover:bg-primary/20" />
               <div className="flex items-center justify-between">
                 <span className={LABEL}>{f.label}</span>
@@ -1498,7 +2382,7 @@ function HowItWorks() {
   return (
     <section id="how" aria-labelledby="how-title" className="scroll-mt-20 border-t border-white/[0.05] py-24 sm:py-32">
       <div className="mx-auto max-w-6xl px-5 sm:px-8">
-        <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
+        <div data-rv="" className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
           <div>
             <p className={LABEL}>How it works</p>
             <h2 id="how-title" className="mt-4 text-[40px] leading-[1.02] tracking-[-0.03em] sm:text-[54px]">
@@ -1507,9 +2391,17 @@ function HowItWorks() {
           </div>
           <p className="max-w-xs text-[15px] text-muted-foreground">Median time to a first defensible answer: <span className="whitespace-nowrap tabular-nums text-foreground">4m 12s</span>.</p>
         </div>
-        <ol className="mt-14 grid gap-4 md:grid-cols-3">
+        <div data-rv="" className="relative mt-10 sm:-mx-4 lg:-mx-10" style={{ "--d": "80ms" } as React.CSSProperties}>
+          <SpectrumPrism labels />
+        </div>
+        <ol className="mt-6 grid gap-4 md:grid-cols-3">
           {steps.map(([t, d], i) => (
-            <li key={t} className={`relative p-7 ${PLATE}`}>
+            <li
+              key={t}
+              data-rv=""
+              style={{ "--d": `${i * 110}ms`, borderTopColor: `${SPECTRUM[i * 3]}55` } as React.CSSProperties}
+              className={`lm-plate relative p-7 ${PLATE}`}
+            >
               <div className="flex items-baseline justify-between">
                 <span className={LABEL}>Step</span>
                 <span style={{ fontFamily: FONT_SERIF }} className="text-[56px] italic leading-none text-primary/80 tabular-nums">
@@ -1562,25 +2454,32 @@ const TIERS = [
 function Pricing() {
   const [billing, setBilling] = React.useState<Billing>("yearly")
   return (
-    <section id="pricing" aria-labelledby="pricing-title" className="relative scroll-mt-20 border-t border-white/[0.05] py-24 sm:py-32">
+    <section id="pricing" aria-labelledby="pricing-title" className="relative isolate scroll-mt-20 border-t border-white/[0.05] py-24 sm:py-32">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-[38%] -z-10 mx-auto h-[420px] max-w-3xl rounded-full opacity-70 blur-[100px]"
+        style={{ background: "conic-gradient(from 90deg, rgb(255 77 109/.25), rgb(255 224 102/.15), rgb(93 255 155/.18), rgb(63 213 255/.25), rgb(125 107 255/.35), rgb(255 95 210/.25), rgb(255 77 109/.25))" }}
+      />
       <div className="mx-auto max-w-6xl px-5 sm:px-8">
-        <div className="mx-auto max-w-2xl text-center">
+        <div data-rv="" className="mx-auto max-w-2xl text-center">
           <p className={LABEL}>Pricing</p>
           <h2 id="pricing-title" className="mt-4 text-[40px] leading-[1.02] tracking-[-0.03em] sm:text-[54px]">
             Priced for <Serif className="text-accent">grant budgets.</Serif>
           </h2>
           <p className="mt-5 text-[16px] text-muted-foreground">Academic pricing by default. Slide the lens to see what you save.</p>
         </div>
-        <div className="mt-10">
+        <div data-rv="" className="mt-10" style={{ "--d": "100ms" } as React.CSSProperties}>
           <BillingToggle value={billing} onChange={setBilling} />
         </div>
         <ul className="mt-12 grid gap-4 lg:grid-cols-3">
-          {TIERS.map((t) => {
+          {TIERS.map((t, ti) => {
             const price = billing === "yearly" ? t.yearly : t.monthly
             return (
               <li
                 key={t.name}
-                className={`relative flex flex-col p-7 ${PLATE} ${t.featured ? "border-primary/50 bg-[linear-gradient(180deg,rgb(139_123_255/0.12),transparent_45%),var(--card)] shadow-[0_30px_80px_-30px_rgb(139_123_255/0.45)]" : ""}`}
+                data-rv=""
+                style={{ "--d": `${ti * 100}ms` } as React.CSSProperties}
+                className={`lm-plate relative flex flex-col p-7 ${PLATE} ${t.featured ? "lm-rim " : ""}${t.featured ? "border-primary/50 bg-[linear-gradient(180deg,rgb(139_123_255/0.12),transparent_45%),var(--card)] shadow-[0_30px_80px_-30px_rgb(139_123_255/0.45)]" : ""}`}
               >
                 <div className="flex items-center justify-between">
                   <span className={LABEL}>{t.name}</span>
@@ -1626,8 +2525,13 @@ function Pricing() {
 
 function Testimonial() {
   return (
-    <section aria-label="Testimonial" className="border-t border-white/[0.05] py-24 sm:py-32">
-      <figure className="mx-auto max-w-4xl px-5 text-center sm:px-8">
+    <section aria-label="Testimonial" className="relative isolate overflow-hidden border-t border-white/[0.05] py-24 sm:py-32">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute left-1/2 top-16 -z-10 h-[360px] w-[900px] -translate-x-1/2 rounded-full opacity-50 blur-[110px]"
+        style={{ background: "radial-gradient(closest-side, rgb(56 225 198/.3), rgb(139 123 255/.18) 55%, transparent)" }}
+      />
+      <figure data-rv="" className="mx-auto max-w-4xl px-5 text-center sm:px-8">
         <svg viewBox="0 0 48 36" className="mx-auto h-8 text-primary/70" aria-hidden="true">
           <path fill="currentColor" d="M0 36V22C0 9.6 6.4 2.3 19.2 0l1.6 4.4C13.6 6.6 10 11 9.6 17.6H18V36H0zm28 0V22C28 9.6 34.4 2.3 47.2 0l.8 4.4c-7.2 2.2-10.8 6.6-11.2 13.2H46V36H28z" />
         </svg>
@@ -1650,7 +2554,7 @@ function Testimonial() {
             ["Sources checked", "3.4×"],
             ["Citation errors", "0"],
           ].map(([k, v]) => (
-            <div key={k} className={`p-4 sm:p-5 ${PLATE}`}>
+            <div key={k} className={`lm-plate p-4 sm:p-5 ${PLATE}`}>
               <dt className="text-[10px] uppercase tracking-[0.2em] text-muted-foreground sm:text-[11px]">{k}</dt>
               <dd className="mt-1.5 text-2xl font-semibold tabular-nums tracking-tight sm:text-3xl">{v}</dd>
             </div>
@@ -1675,7 +2579,7 @@ function FAQ() {
   return (
     <section id="faq" aria-labelledby="faq-title" className="scroll-mt-20 border-t border-white/[0.05] py-24 sm:py-32">
       <div className="mx-auto grid max-w-6xl gap-10 px-5 sm:px-8 lg:grid-cols-[1fr_1.6fr]">
-        <div>
+        <div data-rv="">
           <p className={LABEL}>FAQ</p>
           <h2 id="faq-title" className="mt-4 text-[40px] leading-[1.02] tracking-[-0.03em] sm:text-[54px]">
             Questions, <Serif className="text-primary">answered.</Serif>
@@ -1684,7 +2588,7 @@ function FAQ() {
             Something else? Write to <a href="mailto:hello@lumen.app" className={`rounded text-foreground underline underline-offset-4 ${FOCUS}`}>hello@lumen.app</a> — a researcher on our team replies.
           </p>
         </div>
-        <div className={`divide-y divide-white/[0.06] px-2 ${PLATE}`}>
+        <div data-rv="" style={{ "--d": "100ms" } as React.CSSProperties} className={`lm-plate divide-y divide-white/[0.06] px-2 ${PLATE}`}>
           {FAQS.map(([q, a], i) => {
             const isOpen = open === i
             return (
@@ -1730,7 +2634,10 @@ function FinalCTA() {
     <section id="cta" aria-labelledby="cta-title" className="relative isolate scroll-mt-20 overflow-hidden border-t border-white/[0.05] py-28 sm:py-36">
       <Aurora className="inset-0 -z-10 opacity-80" seed={3} gain={1.1} />
       <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 -z-10 h-1/2 bg-gradient-to-b from-transparent to-background" />
-      <div className="mx-auto max-w-3xl px-5 text-center sm:px-8">
+      <div data-rv="" className="mx-auto max-w-3xl px-5 text-center sm:px-8">
+        <div className="mx-auto mb-8 w-[220px] sm:w-[300px]">
+          <SpectrumPrism />
+        </div>
         <h2 id="cta-title" className="text-[44px] font-semibold leading-[1] tracking-[-0.04em] sm:text-[72px]">
           Read less. <Serif className="whitespace-nowrap text-[#d9d3ff]">Know more.</Serif>
         </h2>
@@ -1810,8 +2717,46 @@ function Footer() {
 /* ───────────────────────────── page ───────────────────────────── */
 
 export function Lumen() {
+  const rootRef = React.useRef<HTMLDivElement>(null)
+
+  // Scroll reveals: sections rise in with a brief chromatic split (skipped for reduced motion).
+  React.useEffect(() => {
+    const root = rootRef.current
+    if (!root || reducedMotion() || typeof IntersectionObserver === "undefined") return
+    root.dataset.reveal = "on"
+    const io = new IntersectionObserver(
+      (entries) =>
+        entries.forEach((e) => {
+          if (e.isIntersecting) {
+            e.target.classList.add("lm-in")
+            io.unobserve(e.target)
+          }
+        }),
+      { rootMargin: "0px 0px -8% 0px", threshold: 0.12 },
+    )
+    root.querySelectorAll("[data-rv]").forEach((el) => io.observe(el))
+    return () => {
+      io.disconnect()
+      delete root.dataset.reveal
+    }
+  }, [])
+
+  // Glass plates: feed the pointer position to the specular highlight and spectral rim.
+  const onPointerMove = (e: React.PointerEvent) => {
+    const el = (e.target as Element).closest?.<HTMLElement>(".lm-plate")
+    if (!el) return
+    const r = el.getBoundingClientRect()
+    const x = e.clientX - r.left
+    const y = e.clientY - r.top
+    el.style.setProperty("--mx", `${x}px`)
+    el.style.setProperty("--my", `${y}px`)
+    el.style.setProperty("--ma", `${(Math.atan2(y - r.height / 2, x - r.width / 2) * 180) / Math.PI}deg`)
+  }
+
   return (
     <div
+      ref={rootRef}
+      onPointerMove={onPointerMove}
       className="min-h-screen overflow-x-clip bg-background text-foreground antialiased selection:bg-primary/40"
       style={{ ...PALETTE, fontFamily: FONT_UI }}
     >
