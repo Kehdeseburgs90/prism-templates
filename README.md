@@ -16,6 +16,17 @@ the template's single file).
 | [Vector](templates/vector/Vector.tsx) | Edge API platform (dark, lime) | Line Waves · Code Slots | Lens over edge regions reveals p50/p99; SDK tabs lens |
 | [Halo Studio](templates/halo/Halo.tsx) | Design studio portfolio (light, editorial) | Pattern Waves · Gradient Waves | Cursor lens over the work index reveals credits; engagement lens |
 
+## Live demos
+
+Hosted from the `gh-pages` branch: [gallery](https://kehdeseburgs90.github.io/prism-templates/) ·
+[Lumen](https://kehdeseburgs90.github.io/prism-templates/templates/lumen/) ·
+[Resonance](https://kehdeseburgs90.github.io/prism-templates/templates/resonance/) ·
+[Quanta](https://kehdeseburgs90.github.io/prism-templates/templates/quanta/) ·
+[Vector](https://kehdeseburgs90.github.io/prism-templates/templates/vector/) ·
+[Halo Studio](https://kehdeseburgs90.github.io/prism-templates/templates/halo/)
+
+Deploy: `npm run build`, then publish `dist/` (plus an empty `.nojekyll`) to the `gh-pages` branch.
+
 ## Run
 
 ```bash
