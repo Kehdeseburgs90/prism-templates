@@ -1,0 +1,25 @@
+/*
+ * Base stylesheet shared by every template's entry point. It only wires up
+ * Tailwind and the semantic colour tokens; each template sets its own token
+ * values (and fonts) on its root element, so the templates stay independent.
+ */
+@import "tailwindcss";
+@source "../templates";
+@source "../gallery.tsx";
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-accent: var(--accent);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+}
+
+html { scroll-behavior: smooth; }
+body { margin: 0; -webkit-font-smoothing: antialiased; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
